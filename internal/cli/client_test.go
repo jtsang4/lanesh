@@ -329,6 +329,36 @@ func TestConsumerCLIEndToEnd(t *testing.T) {
 		t.Fatalf("project get = %q, %v", out, err)
 	}
 
+	// Todos via CLI.
+	out, _, err = runCLI(t, clientHome, "", "todo", "add", "Ship todo CLI", "--project", "atlas", "-p", "high", "-t", "cli", "--body", "- [ ] Add tests")
+	if err != nil || !strings.Contains(out, "created todo #1 (atlas)") {
+		t.Fatalf("todo add = %q, %v", out, err)
+	}
+	out, _, err = runCLI(t, clientHome, "", "todo", "list", "--project", "atlas")
+	if err != nil || !strings.Contains(out, "#1") || !strings.Contains(out, "Ship todo CLI") || !strings.Contains(out, "[0/1]") {
+		t.Fatalf("todo list = %q, %v", out, err)
+	}
+	out, _, err = runCLI(t, clientHome, "", "todo", "start", "1", "--note", "Starting CLI work")
+	if err != nil || !strings.Contains(out, "todo #1 -> in_progress") {
+		t.Fatalf("todo start = %q, %v", out, err)
+	}
+	out, _, err = runCLI(t, clientHome, "", "todo", "update", "1", "--old", "- [ ] Add tests", "--new", "- [x] Add tests")
+	if err != nil || !strings.Contains(out, "revision 3") {
+		t.Fatalf("todo update = %q, %v", out, err)
+	}
+	out, _, err = runCLI(t, clientHome, "", "todo", "note", "1", "All green")
+	if err != nil || !strings.Contains(out, "2 total") {
+		t.Fatalf("todo note = %q, %v", out, err)
+	}
+	out, _, err = runCLI(t, clientHome, "", "todo", "show", "#1")
+	if err != nil || !strings.Contains(out, "Starting CLI work") || !strings.Contains(out, "All green") || !strings.Contains(out, "1/1 checklist") {
+		t.Fatalf("todo show = %q, %v", out, err)
+	}
+	out, _, err = runCLI(t, clientHome, "", "todo", "done", "1", "--note", "Done")
+	if err != nil || !strings.Contains(out, "todo #1 -> done") {
+		t.Fatalf("todo done = %q, %v", out, err)
+	}
+
 	// Disconnect removes client.toml.
 	if _, _, err = runCLI(t, clientHome, "", "disconnect"); err != nil {
 		t.Fatalf("disconnect: %v", err)

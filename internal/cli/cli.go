@@ -64,7 +64,7 @@ share projects across them through one MCP endpoint.`,
 	for _, c := range []*cobra.Command{
 		newConnectCmd(), newDisconnectCmd(), newMachinesCmd(), newDescribeCmd(), newSkillsCmd(),
 		newExecCmd(), newJobsCmd(), newReadCmd(), newWriteCmd(), newEditCmd(), newLsCmd(), newGrepCmd(),
-		newCpCmd(), newProjectCmd(),
+		newCpCmd(), newProjectCmd(), newTodoCmd(),
 	} {
 		c.GroupID = "client"
 		root.AddCommand(c)
