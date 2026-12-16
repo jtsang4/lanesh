@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
+	import Badge from '#lib/components/Badge.svelte';
 	import CreateProjectDialog from '#lib/components/CreateProjectDialog.svelte';
 	import EmptyState from '#lib/components/EmptyState.svelte';
 	import ErrorState from '#lib/components/ErrorState.svelte';
@@ -60,7 +61,20 @@
 			})}
 			<li class="row project">
 				<div class="main">
-					<a {href} class="name stretch">{p.name}</a>
+					<div class="name-row">
+						<a {href} class="name stretch">{p.name}</a>
+						{#if p.todo_counts?.active > 0}
+							<Badge
+								tone={p.todo_counts.blocked > 0
+									? 'red'
+									: p.todo_counts.in_progress > 0
+										? 'accent'
+										: 'neutral'}
+							>
+								{tn('projects.todosCount', p.todo_counts.active)}
+							</Badge>
+						{/if}
+					</div>
 					<p class={['summary', !p.summary && 'none']}>{p.summary || t('projects.noSummary')}</p>
 				</div>
 				<ul class="locations">
@@ -128,6 +142,12 @@
 	.main {
 		display: grid;
 		gap: 3px;
+		min-width: 0;
+	}
+	.name-row {
+		display: flex;
+		align-items: center;
+		gap: 8px;
 		min-width: 0;
 	}
 	.name {

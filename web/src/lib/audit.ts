@@ -17,7 +17,11 @@ export const ACTIONS = [
 	'lane.create',
 	'project.create',
 	'project.update',
-	'project.delete'
+	'project.delete',
+	'todo.create',
+	'todo.update',
+	'todo.note',
+	'todo.delete'
 ] as const;
 
 const ICONS: Record<string, IconName> = {
@@ -37,7 +41,11 @@ const ICONS: Record<string, IconName> = {
 	'lane.delete': 'layers',
 	'project.create': 'folder',
 	'project.update': 'folder',
-	'project.delete': 'folder'
+	'project.delete': 'folder',
+	'todo.create': 'checkSquare',
+	'todo.update': 'checkSquare',
+	'todo.note': 'message',
+	'todo.delete': 'checkSquare'
 };
 
 export function actionIcon(action: string): IconName {

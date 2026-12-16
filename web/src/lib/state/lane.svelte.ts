@@ -26,9 +26,11 @@ class LaneState {
 	skills = $state.raw<LaneSkill[] | null>(null);
 	skillsError = $state.raw<unknown>(null);
 	activeKeyCount = $state<number | null>(null);
+	activeTodoCount = $state<number | null>(null);
 	projects = $state.raw<ProjectSummary[] | null>(null);
 	projectsError = $state.raw<unknown>(null);
 	keysVersion = $state(0);
+	todosVersion = $state(0);
 	fresh = $state.raw<Partial<Record<KeyKind, FreshKey>>>({});
 
 	onlineCount = $derived(this.machines?.filter((m) => m.online).length ?? 0);
@@ -46,6 +48,7 @@ class LaneState {
 		this.skills = null;
 		this.skillsError = null;
 		this.activeKeyCount = null;
+		this.activeTodoCount = null;
 		this.projects = null;
 		this.projectsError = null;
 		this.#skillsSig = null;
@@ -54,6 +57,7 @@ class LaneState {
 		void this.loadLane();
 		void this.loadMachines();
 		void this.countKeys();
+		void this.countTodos();
 		void this.loadProjects();
 		return poll(() => this.loadMachines(), 5000);
 	}
@@ -127,6 +131,23 @@ class LaneState {
 		} catch {
 			// The count is decoration; the keys page reports errors.
 		}
+	}
+
+	async countTodos() {
+		const id = this.id;
+		try {
+			const page = await api.todos(id, { status: 'active', limit: 0 });
+			if (id === this.id) this.activeTodoCount = page.total;
+		} catch {
+			// The count is decoration; the todos page reports errors.
+		}
+	}
+
+	/** Refreshes the active todo count and project todo counts. */
+	todosChanged() {
+		this.todosVersion++;
+		void this.countTodos();
+		void this.loadProjects();
 	}
 
 	/** Refreshes the key count and tells key lists to reload. */

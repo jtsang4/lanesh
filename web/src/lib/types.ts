@@ -167,6 +167,7 @@ export interface ProjectSummary {
 	name: string;
 	summary: string;
 	locations: LocationView[];
+	todo_counts: TodoCounts;
 	revision: number;
 	updated_at: string;
 	updated_by: string;
@@ -178,6 +179,7 @@ export interface Project {
 	name: string;
 	context: string;
 	locations: LocationView[];
+	todo_counts: TodoCounts;
 	revision: number;
 	created_at: string;
 	updated_at: string;
@@ -190,6 +192,65 @@ export interface ProjectRevision {
 	name: string;
 	context: string;
 	locations: ProjectLocation[];
+	updated_at: string;
+	updated_by: string;
+	updated_by_name: string;
+}
+
+export type TodoStatus = 'open' | 'in_progress' | 'blocked' | 'done' | 'canceled';
+export type TodoPriority = 'high' | 'normal' | 'low';
+
+export interface TodoCounts {
+	active: number;
+	open: number;
+	in_progress: number;
+	blocked: number;
+}
+
+export interface Todo {
+	id: string;
+	lane_id: string;
+	number: number;
+	project_id?: string;
+	project_name?: string;
+	title: string;
+	body: string;
+	status: TodoStatus;
+	priority: TodoPriority;
+	tags: string[];
+	revision: number;
+	claimed_by?: string;
+	claimed_by_name?: string;
+	started_at?: string;
+	completed_at?: string;
+	created_at: string;
+	created_by: string;
+	created_by_name: string;
+	updated_at: string;
+	updated_by: string;
+	updated_by_name: string;
+	checklist_done: number;
+	checklist_total: number;
+	note_count: number;
+}
+
+export interface TodoNote {
+	id: string;
+	todo_id: string;
+	body: string;
+	actor: string;
+	actor_name: string;
+	created_at: string;
+}
+
+export interface TodoDetail extends Todo {
+	notes: TodoNote[];
+}
+
+export interface TodoRevision {
+	revision: number;
+	title: string;
+	body: string;
 	updated_at: string;
 	updated_by: string;
 	updated_by_name: string;

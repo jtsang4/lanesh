@@ -15,7 +15,12 @@ import type {
 	ProjectSummary,
 	Session,
 	SkillIndex,
-	SkillReadResult
+	SkillReadResult,
+	Todo,
+	TodoDetail,
+	TodoPriority,
+	TodoRevision,
+	TodoStatus
 } from './types';
 
 export class ApiError extends Error {
@@ -167,5 +172,55 @@ export const api = {
 	deleteProject: (lane: string, id: string) =>
 		request<void>('DELETE', `/lanes/${enc(lane)}/projects/${enc(id)}`),
 	projectRevisions: (lane: string, id: string) =>
-		request<ProjectRevision[]>('GET', `/lanes/${enc(lane)}/projects/${enc(id)}/revisions`)
+		request<ProjectRevision[]>('GET', `/lanes/${enc(lane)}/projects/${enc(id)}/revisions`),
+
+	todos: (
+		lane: string,
+		query: {
+			project?: string;
+			status?: string;
+			priority?: string;
+			tag?: string;
+			q?: string;
+			sort?: string;
+			limit?: number;
+			offset?: number;
+		} = {}
+	) => requestPage<Todo>(`/lanes/${enc(lane)}/todos`, query),
+	todo: (lane: string, ref: string | number) =>
+		request<TodoDetail>('GET', `/lanes/${enc(lane)}/todos/${enc(String(ref))}`),
+	createTodo: (
+		lane: string,
+		body: {
+			project_id?: string;
+			title: string;
+			body?: string;
+			status?: TodoStatus;
+			priority?: TodoPriority;
+			tags?: string[];
+			note?: string;
+		}
+	) => request<TodoDetail>('POST', `/lanes/${enc(lane)}/todos`, body),
+	updateTodo: (
+		lane: string,
+		ref: string | number,
+		body: {
+			project_id?: string;
+			title?: string;
+			body?: string;
+			status?: TodoStatus;
+			priority?: TodoPriority;
+			tags?: string[];
+			note?: string;
+			base_revision?: number;
+		}
+	) => request<TodoDetail>('PATCH', `/lanes/${enc(lane)}/todos/${enc(String(ref))}`, body),
+	deleteTodo: (lane: string, ref: string | number) =>
+		request<void>('DELETE', `/lanes/${enc(lane)}/todos/${enc(String(ref))}`),
+	todoRevisions: (lane: string, ref: string | number) =>
+		request<TodoRevision[]>('GET', `/lanes/${enc(lane)}/todos/${enc(String(ref))}/revisions`),
+	addTodoNote: (lane: string, ref: string | number, body: { body: string; status?: TodoStatus }) =>
+		request<TodoDetail>('POST', `/lanes/${enc(lane)}/todos/${enc(String(ref))}/notes`, body),
+	deleteTodoNote: (lane: string, ref: string | number, noteId: string) =>
+		request<void>('DELETE', `/lanes/${enc(lane)}/todos/${enc(String(ref))}/notes/${enc(noteId)}`)
 };

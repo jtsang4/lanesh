@@ -19,10 +19,11 @@
 
 	$effect(() => lane.start(params.lane));
 
-	// Detail pages (a machine, a project) have their own header.
+	// Detail pages (a machine, a project, a todo) have their own header.
 	const isMachinePage = $derived(
 		(page.route.id?.includes('/machines/[machine]') ||
-			page.route.id?.includes('/projects/[project]')) ??
+			page.route.id?.includes('/projects/[project]') ||
+			page.route.id?.includes('/todos/[todo]')) ??
 			false
 	);
 	const endpoint = $derived(mcpUrl(app.baseUrl, params.lane));
@@ -49,6 +50,11 @@
 			key: 'lane.tabs.projects',
 			href: resolve('/(app)/lanes/[lane]/projects', { lane: params.lane }),
 			count: lane.projects?.length
+		},
+		{
+			key: 'lane.tabs.todos',
+			href: resolve('/(app)/lanes/[lane]/todos', { lane: params.lane }),
+			count: lane.activeTodoCount ?? undefined
 		},
 		{
 			key: 'lane.tabs.skills',

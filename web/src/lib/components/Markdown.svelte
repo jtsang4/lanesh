@@ -1,13 +1,44 @@
 <script lang="ts">
 	import { renderMarkdown } from '#lib/markdown.ts';
 
-	let { source }: { source: string } = $props();
+	let {
+		source,
+		taskLists = false,
+		todoLinkBase = '',
+		ontoggleTask
+	}: {
+		source: string;
+		taskLists?: boolean;
+		todoLinkBase?: string;
+		ontoggleTask?: (index: number) => void;
+	} = $props();
 
 	// renderMarkdown always sanitizes with DOMPurify; the content is untrusted.
-	const html = $derived(renderMarkdown(source));
+	const html = $derived(renderMarkdown(source, { taskLists, todoLinkBase }));
+
+	function handleToggle(target: EventTarget | null) {
+		if (!ontoggleTask || !(target instanceof HTMLElement)) return;
+		const box = target.closest<HTMLElement>('.task-box[data-task-index]');
+		if (!box) return;
+		const idx = Number(box.dataset.taskIndex);
+		if (Number.isInteger(idx) && idx >= 0) ontoggleTask(idx);
+	}
+
+	function onclick(e: MouseEvent) {
+		handleToggle(e.target);
+	}
+
+	function onkeydown(e: KeyboardEvent) {
+		if (e.key !== ' ' && e.key !== 'Enter') return;
+		if (!(e.target instanceof HTMLElement) || !e.target.matches('.task-box[data-task-index]'))
+			return;
+		e.preventDefault();
+		handleToggle(e.target);
+	}
 </script>
 
-<div class="prose">
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div class={['prose', ontoggleTask && 'interactive-tasks']} {onclick} {onkeydown}>
 	<!-- Safe: `html` is DOMPurify output (see markdown.ts). -->
 	{@html html}
 </div>
@@ -79,6 +110,55 @@
 		li::marker {
 			color: var(--fg-3);
 		}
+		li.task-item {
+			list-style: none;
+			display: flex;
+			align-items: flex-start;
+			gap: 9px;
+			margin-left: -1.4em;
+		}
+		.task-box {
+			flex: none;
+			width: 15px;
+			height: 15px;
+			margin-top: 5px;
+			border-radius: 4px;
+			border: 1.5px solid var(--border-strong);
+			background: var(--surface);
+			display: inline-grid;
+			place-items: center;
+			transition:
+				background-color var(--dur-1) var(--ease),
+				border-color var(--dur-1) var(--ease);
+		}
+		.task-box[data-checked='true'] {
+			border-color: var(--green);
+			background: var(--green);
+		}
+		.task-box[data-checked='true']::after {
+			content: '';
+			width: 8px;
+			height: 4.5px;
+			margin-top: -1px;
+			border-left: 1.75px solid var(--surface);
+			border-bottom: 1.75px solid var(--surface);
+			transform: rotate(-45deg);
+		}
+		.task-content {
+			min-width: 0;
+			flex: 1;
+		}
+		.task-content > p {
+			margin-bottom: 0.35em;
+		}
+		.task-content > p:last-child {
+			margin-bottom: 0;
+		}
+		li.task-done > .task-content {
+			color: var(--fg-3);
+			text-decoration: line-through;
+			text-decoration-color: var(--fg-4);
+		}
 		a {
 			color: var(--accent-text);
 			text-decoration: underline;
@@ -87,6 +167,19 @@
 		}
 		a:hover {
 			text-decoration-color: currentColor;
+		}
+		a.todo-ref {
+			font-family: var(--font-mono);
+			font-size: 0.88em;
+			padding: 1px 5px;
+			border-radius: 4px;
+			background: var(--accent-soft);
+			color: var(--accent-text);
+			text-decoration: none;
+			font-weight: 500;
+		}
+		a.todo-ref:hover {
+			background: color-mix(in srgb, var(--accent) 18%, transparent);
 		}
 		code {
 			font-family: var(--font-mono);
@@ -136,5 +229,15 @@
 			background: var(--surface-2);
 			font-weight: 500;
 		}
+	}
+	.interactive-tasks :global(.task-box) {
+		cursor: pointer;
+	}
+	.interactive-tasks :global(.task-box:hover) {
+		border-color: var(--fg-2);
+	}
+	.interactive-tasks :global(.task-box[data-checked='true']:hover) {
+		border-color: var(--green);
+		opacity: 0.88;
 	}
 </style>

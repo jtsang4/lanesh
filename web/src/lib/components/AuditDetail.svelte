@@ -75,6 +75,14 @@
 			{#if num(d.revision)}<span>{t('activity.revision', { n: num(d.revision) ?? 0 })}</span>{/if}
 			{#if str(d.changes)}<span>{str(d.changes)}</span>{/if}
 		</div>
+	{:else if entry.action.startsWith('todo.')}
+		<div class="meta solo">
+			{#if num(d.number)}<span class="mono">#{num(d.number)}</span>{/if}
+			<span class="strong">{str(d.title)}</span>
+			{#if str(d.project)}<Badge tone="outline">{str(d.project)}</Badge>{/if}
+			{#if num(d.revision)}<span>{t('activity.revision', { n: num(d.revision) ?? 0 })}</span>{/if}
+			{#if str(d.changes)}<span>{str(d.changes)}</span>{/if}
+		</div>
 	{:else if entry.action === 'lane.create' || entry.action === 'lane.delete'}
 		<div class="meta solo"><span class="strong">{str(d.name)}</span></div>
 	{:else if Object.keys(d).length > 0}

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
+	import { page } from '$app/state';
 	import { ApiError, api } from '#lib/api.ts';
 	import Badge from '#lib/components/Badge.svelte';
 	import Callout from '#lib/components/Callout.svelte';
@@ -15,6 +16,7 @@
 	import RenameDialog from '#lib/components/RenameDialog.svelte';
 	import Rich from '#lib/components/Rich.svelte';
 	import StatusDot from '#lib/components/StatusDot.svelte';
+	import TodoBoard from '#lib/components/TodoBoard.svelte';
 	import { bytes, errorMessage } from '#lib/format.ts';
 	import { t } from '#lib/i18n/index.svelte.ts';
 	import { lane } from '#lib/state/lane.svelte.ts';
@@ -53,6 +55,18 @@
 
 	const notFound = $derived(error instanceof ApiError && error.status === 404);
 	const draftSize = $derived(new TextEncoder().encode(draft).length);
+	const activeTab = $derived<'overview' | 'todos'>(
+		page.url.searchParams.get('tab') === 'todos' ? 'todos' : 'overview'
+	);
+	const projectBase = $derived(
+		resolve('/(app)/lanes/[lane]/projects/[project]', {
+			lane: params.lane,
+			project: params.project
+		})
+	);
+	const todoLinkBase = $derived(
+		resolve('/(app)/lanes/[lane]/todos', { lane: params.lane }).replace(/\/$/, '') + '/'
+	);
 
 	async function load() {
 		const ref = params.project;
@@ -225,6 +239,16 @@
 		return lane.machineNames.get(id) ?? id;
 	}
 
+	// Keep project todo counts fresh when todos change without re-triggering on project loads.
+	let lastTodosVersion = lane.todosVersion;
+	$effect(() => {
+		const v = lane.todosVersion;
+		if (v !== lastTodosVersion) {
+			lastTodosVersion = v;
+			if (!editing) void load();
+		}
+	});
+
 	// Default the machine picker to the first machine of the lane.
 	$effect(() => {
 		if (!addMachine && lane.machines?.length) addMachine = lane.machines[0].id;
@@ -282,231 +306,258 @@
 		{/snippet}
 	</PageHeader>
 
-	<section class="block" aria-labelledby="loc-title">
-		<h2 id="loc-title" class="section-title">
-			{t('project.locations')}
-			{#if project}<span class="count tnum">{project.locations.length}</span>{/if}
-		</h2>
-		<p class="section-desc">{t('project.locationsDesc')}</p>
+	{#if project}
+		<nav class="subtabs" aria-label={t('project.back')}>
+			<a
+				href={projectBase}
+				data-sveltekit-replacestate
+				class={['subtab', activeTab === 'overview' && 'active']}
+				aria-current={activeTab === 'overview' ? 'page' : undefined}
+			>
+				{t('project.tabs.overview')}
+			</a>
+			<a
+				href="{projectBase}?tab=todos"
+				data-sveltekit-replacestate
+				class={['subtab', activeTab === 'todos' && 'active']}
+				aria-current={activeTab === 'todos' ? 'page' : undefined}
+			>
+				{t('project.tabs.todos')}
+				<span class="subcount tnum">{project.todo_counts?.active ?? 0}</span>
+			</a>
+		</nav>
+	{/if}
 
-		<div class="card locs">
-			{#if !project}
-				<div class="loc skel">
-					<span class="skeleton" style:width="45%" style:height="12px"></span>
-				</div>
-			{:else}
-				<ul>
-					{#each project.locations as l, i (l.machine_id + l.path)}
-						<li class={['loc', l.removed && 'removed']}>
-							<div class="where">
-								<StatusDot online={l.online} label={false} />
-								<span class="machine">{l.machine_name}</span>
-								<span
-									class="path mono"
-									title={l.info?.real_path
-										? `${l.info.resolved ?? l.path} → ${l.info.real_path}`
-										: (l.info?.resolved ?? l.path)}>{l.path}</span
+	{#if activeTab === 'todos' && project}
+		<TodoBoard laneId={params.lane} projectId={project.id} projectName={project.name} />
+	{:else}
+		<section class="block" aria-labelledby="loc-title">
+			<h2 id="loc-title" class="section-title">
+				{t('project.locations')}
+				{#if project}<span class="count tnum">{project.locations.length}</span>{/if}
+			</h2>
+			<p class="section-desc">{t('project.locationsDesc')}</p>
+
+			<div class="card locs">
+				{#if !project}
+					<div class="loc skel">
+						<span class="skeleton" style:width="45%" style:height="12px"></span>
+					</div>
+				{:else}
+					<ul>
+						{#each project.locations as l, i (l.machine_id + l.path)}
+							<li class={['loc', l.removed && 'removed']}>
+								<div class="where">
+									<StatusDot online={l.online} label={false} />
+									<span class="machine">{l.machine_name}</span>
+									<span
+										class="path mono"
+										title={l.info?.real_path
+											? `${l.info.resolved ?? l.path} → ${l.info.real_path}`
+											: (l.info?.resolved ?? l.path)}>{l.path}</span
+									>
+								</div>
+								<div class="facts">
+									{#if l.removed}
+										<Badge tone="neutral">{t('project.loc.removed')}</Badge>
+									{:else if !l.info}
+										<span class="note">{l.note}</span>
+									{:else if l.info.error}
+										<Badge tone="red">{l.info.error}</Badge>
+									{:else if !l.info.exists}
+										<Badge tone="amber">{t('project.loc.missing')}</Badge>
+									{:else if !l.info.dir}
+										<Badge tone="amber">{t('project.loc.notDir')}</Badge>
+									{:else}
+										{#if l.info.git}
+											<Badge tone="outline">
+												<Icon name="branch" size={11} />
+												{l.info.branch || 'git'}
+												{#if l.info.commit && !l.info.branch?.startsWith('detached at ')}
+													<span class="faint mono">· {l.info.commit}</span>
+												{/if}
+												{#if l.info.worktree}<span class="faint">· {t('project.loc.worktree')}</span
+													>{/if}
+											</Badge>
+										{/if}
+										{#each l.info.agent_files ?? [] as f (f)}
+											<Badge tone="outline" title={t('project.loc.agentFilesHint')}>
+												<Icon name="file" size={11} />
+												<span class="mono">{f.replace(' -> ', ' → ')}</span>
+											</Badge>
+										{/each}
+										{#if !l.info.git && !l.info.agent_files?.length}
+											<span class="note ok">
+												<Icon name="check" size={12} strokeWidth={2} />{t('project.loc.exists')}
+											</span>
+										{/if}
+									{/if}
+								</div>
+								<button
+									type="button"
+									class="btn btn-sm btn-icon btn-ghost remove"
+									aria-label={t('project.removeLocation', { path: l.path })}
+									title={t('project.removeLocation', { path: l.path })}
+									disabled={locBusy}
+									onclick={() => removeLocation(i)}
 								>
+									<Icon name="x" size={13} />
+								</button>
+							</li>
+						{/each}
+					</ul>
+					<form class="add" onsubmit={addLocation} novalidate>
+						<label class="sr-only" for="add-machine">{t('project.machine')}</label>
+						<select id="add-machine" class="select" bind:value={addMachine}>
+							{#each lane.machines ?? [] as m (m.id)}
+								<option value={m.id}>{m.name}</option>
+							{/each}
+						</select>
+						<label class="sr-only" for="add-path">{t('project.path')}</label>
+						<input
+							id="add-path"
+							class="input mono"
+							bind:value={addPath}
+							placeholder={t('project.pathPlaceholder')}
+							autocomplete="off"
+							spellcheck="false"
+						/>
+						<button type="submit" class="btn" disabled={locBusy || !lane.machines?.length}>
+							<Icon name="plus" size={13} />
+							{t('project.add')}
+						</button>
+					</form>
+					{#if addError}<p class="error-text loc-error" role="alert">{addError}</p>{/if}
+				{/if}
+			</div>
+		</section>
+
+		<div class="split">
+			<section class="block" aria-labelledby="ctx-title">
+				<div class="sh">
+					<div>
+						<h2 id="ctx-title" class="section-title">{t('project.context')}</h2>
+						<p class="section-desc"><Rich text={t('project.contextDesc')} /></p>
+					</div>
+					{#if project && !editing}
+						<button type="button" class="btn" onclick={startEdit}>
+							<Icon name="pencil" size={13} />
+							{t('project.edit')}
+						</button>
+					{/if}
+				</div>
+
+				{#if editing}
+					{#if stale}
+						<Callout tone="warn">
+							<p>
+								{t('project.stale', { who: stale.updated_by_name, n: stale.revision })}
+							</p>
+							<div class="stale-actions">
+								<button type="button" class="btn btn-sm" onclick={useLatest}>
+									{t('project.useLatest')}
+								</button>
+								<button
+									type="button"
+									class="btn btn-sm"
+									disabled={saving}
+									onclick={() => {
+										editBase = stale?.revision ?? editBase;
+										void save();
+									}}
+								>
+									{t('project.saveAnyway')}
+								</button>
 							</div>
-							<div class="facts">
-								{#if l.removed}
-									<Badge tone="neutral">{t('project.loc.removed')}</Badge>
-								{:else if !l.info}
-									<span class="note">{l.note}</span>
-								{:else if l.info.error}
-									<Badge tone="red">{l.info.error}</Badge>
-								{:else if !l.info.exists}
-									<Badge tone="amber">{t('project.loc.missing')}</Badge>
-								{:else if !l.info.dir}
-									<Badge tone="amber">{t('project.loc.notDir')}</Badge>
-								{:else}
-									{#if l.info.git}
-										<Badge tone="outline">
-											<Icon name="branch" size={11} />
-											{l.info.branch || 'git'}
-											{#if l.info.commit && !l.info.branch?.startsWith('detached at ')}
-												<span class="faint mono">· {l.info.commit}</span>
-											{/if}
-											{#if l.info.worktree}<span class="faint">· {t('project.loc.worktree')}</span
-												>{/if}
-										</Badge>
-									{/if}
-									{#each l.info.agent_files ?? [] as f (f)}
-										<Badge tone="outline" title={t('project.loc.agentFilesHint')}>
-											<Icon name="file" size={11} />
-											<span class="mono">{f.replace(' -> ', ' → ')}</span>
-										</Badge>
-									{/each}
-									{#if !l.info.git && !l.info.agent_files?.length}
-										<span class="note ok">
-											<Icon name="check" size={12} strokeWidth={2} />{t('project.loc.exists')}
-										</span>
-									{/if}
-								{/if}
+						</Callout>
+					{/if}
+					<div class="editor card">
+						<!-- svelte-ignore a11y_autofocus -->
+						<textarea
+							class="mono"
+							bind:value={draft}
+							onkeydown={onEditorKey}
+							spellcheck="false"
+							aria-label={t('project.context')}
+							autofocus></textarea>
+						<div class="editor-bar">
+							<span class={['size tnum', draftSize > MAX_CONTEXT && 'over']}>
+								Markdown · {t('project.contextSize', {
+									size: bytes(draftSize),
+									limit: bytes(MAX_CONTEXT)
+								})}
+							</span>
+							{#if saveError}<span class="error-text">{saveError}</span>{/if}
+							<div class="editor-actions">
+								<button type="button" class="btn" onclick={() => (editing = false)}>
+									{t('common.cancel')}
+								</button>
+								<button
+									type="button"
+									class="btn btn-primary"
+									disabled={saving}
+									title="⌘/Ctrl + Enter"
+									onclick={() => save()}
+								>
+									{saving ? t('common.saving') : t('common.save')}
+								</button>
 							</div>
+						</div>
+					</div>
+				{:else if !project}
+					<div class="card doc">
+						{#each [70, 90, 60, 80] as w (w)}<span
+								class="skeleton"
+								style:width="{w}%"
+								style:height="10px"
+							></span>{/each}
+					</div>
+				{:else if project.context.trim()}
+					<div class="card doc"><Markdown source={project.context} {todoLinkBase} /></div>
+				{:else}
+					<div class="card doc empty">
+						<p class="faint">{t('project.contextEmpty')}</p>
+						<button type="button" class="btn btn-sm" onclick={startEdit}>{t('project.edit')}</button
+						>
+					</div>
+				{/if}
+			</section>
+
+			<section class="block history" aria-labelledby="hist-title">
+				<h2 id="hist-title" class="section-title">
+					<Icon name="history" size={15} />
+					{t('project.history')}
+				</h2>
+				<p class="section-desc">{t('project.historyDesc')}</p>
+				<ol class="card revs">
+					{#each revisions as r, i (r.revision)}
+						<li>
 							<button
 								type="button"
-								class="btn btn-sm btn-icon btn-ghost remove"
-								aria-label={t('project.removeLocation', { path: l.path })}
-								title={t('project.removeLocation', { path: l.path })}
-								disabled={locBusy}
-								onclick={() => removeLocation(i)}
+								class="rev"
+								onclick={() => {
+									viewing = r;
+									viewOpen = true;
+								}}
 							>
-								<Icon name="x" size={13} />
+								<span class="rn tnum">#{r.revision}</span>
+								<span class="rmeta">
+									<span class="rwho">{r.updated_by_name}</span>
+									<RelTime time={r.updated_at} />
+								</span>
+								<span class="rchanges">
+									{#if project && r.revision === project.revision}
+										<Badge tone="green">{t('project.current')}</Badge>
+									{/if}
+									{changes(i).join(' · ')}
+								</span>
 							</button>
 						</li>
 					{/each}
-				</ul>
-				<form class="add" onsubmit={addLocation} novalidate>
-					<label class="sr-only" for="add-machine">{t('project.machine')}</label>
-					<select id="add-machine" class="select" bind:value={addMachine}>
-						{#each lane.machines ?? [] as m (m.id)}
-							<option value={m.id}>{m.name}</option>
-						{/each}
-					</select>
-					<label class="sr-only" for="add-path">{t('project.path')}</label>
-					<input
-						id="add-path"
-						class="input mono"
-						bind:value={addPath}
-						placeholder={t('project.pathPlaceholder')}
-						autocomplete="off"
-						spellcheck="false"
-					/>
-					<button type="submit" class="btn" disabled={locBusy || !lane.machines?.length}>
-						<Icon name="plus" size={13} />
-						{t('project.add')}
-					</button>
-				</form>
-				{#if addError}<p class="error-text loc-error" role="alert">{addError}</p>{/if}
-			{/if}
+				</ol>
+			</section>
 		</div>
-	</section>
-
-	<div class="split">
-		<section class="block" aria-labelledby="ctx-title">
-			<div class="sh">
-				<div>
-					<h2 id="ctx-title" class="section-title">{t('project.context')}</h2>
-					<p class="section-desc"><Rich text={t('project.contextDesc')} /></p>
-				</div>
-				{#if project && !editing}
-					<button type="button" class="btn" onclick={startEdit}>
-						<Icon name="pencil" size={13} />
-						{t('project.edit')}
-					</button>
-				{/if}
-			</div>
-
-			{#if editing}
-				{#if stale}
-					<Callout tone="warn">
-						<p>
-							{t('project.stale', { who: stale.updated_by_name, n: stale.revision })}
-						</p>
-						<div class="stale-actions">
-							<button type="button" class="btn btn-sm" onclick={useLatest}>
-								{t('project.useLatest')}
-							</button>
-							<button
-								type="button"
-								class="btn btn-sm"
-								disabled={saving}
-								onclick={() => {
-									editBase = stale?.revision ?? editBase;
-									void save();
-								}}
-							>
-								{t('project.saveAnyway')}
-							</button>
-						</div>
-					</Callout>
-				{/if}
-				<div class="editor card">
-					<!-- svelte-ignore a11y_autofocus -->
-					<textarea
-						class="mono"
-						bind:value={draft}
-						onkeydown={onEditorKey}
-						spellcheck="false"
-						aria-label={t('project.context')}
-						autofocus></textarea>
-					<div class="editor-bar">
-						<span class={['size tnum', draftSize > MAX_CONTEXT && 'over']}>
-							Markdown · {t('project.contextSize', {
-								size: bytes(draftSize),
-								limit: bytes(MAX_CONTEXT)
-							})}
-						</span>
-						{#if saveError}<span class="error-text">{saveError}</span>{/if}
-						<div class="editor-actions">
-							<button type="button" class="btn" onclick={() => (editing = false)}>
-								{t('common.cancel')}
-							</button>
-							<button
-								type="button"
-								class="btn btn-primary"
-								disabled={saving}
-								title="⌘/Ctrl + Enter"
-								onclick={() => save()}
-							>
-								{saving ? t('common.saving') : t('common.save')}
-							</button>
-						</div>
-					</div>
-				</div>
-			{:else if !project}
-				<div class="card doc">
-					{#each [70, 90, 60, 80] as w (w)}<span
-							class="skeleton"
-							style:width="{w}%"
-							style:height="10px"
-						></span>{/each}
-				</div>
-			{:else if project.context.trim()}
-				<div class="card doc"><Markdown source={project.context} /></div>
-			{:else}
-				<div class="card doc empty">
-					<p class="faint">{t('project.contextEmpty')}</p>
-					<button type="button" class="btn btn-sm" onclick={startEdit}>{t('project.edit')}</button>
-				</div>
-			{/if}
-		</section>
-
-		<section class="block history" aria-labelledby="hist-title">
-			<h2 id="hist-title" class="section-title">
-				<Icon name="history" size={15} />
-				{t('project.history')}
-			</h2>
-			<p class="section-desc">{t('project.historyDesc')}</p>
-			<ol class="card revs">
-				{#each revisions as r, i (r.revision)}
-					<li>
-						<button
-							type="button"
-							class="rev"
-							onclick={() => {
-								viewing = r;
-								viewOpen = true;
-							}}
-						>
-							<span class="rn tnum">#{r.revision}</span>
-							<span class="rmeta">
-								<span class="rwho">{r.updated_by_name}</span>
-								<RelTime time={r.updated_at} />
-							</span>
-							<span class="rchanges">
-								{#if project && r.revision === project.revision}
-									<Badge tone="green">{t('project.current')}</Badge>
-								{/if}
-								{changes(i).join(' · ')}
-							</span>
-						</button>
-					</li>
-				{/each}
-			</ol>
-		</section>
-	</div>
+	{/if}
 {/if}
 
 {#if project}
@@ -578,6 +629,62 @@
 {/if}
 
 <style>
+	.subtabs {
+		display: flex;
+		gap: 2px;
+		margin: 0 0 24px;
+		border-bottom: 1px solid var(--border);
+	}
+	.subtab {
+		position: relative;
+		display: inline-flex;
+		align-items: center;
+		gap: 7px;
+		height: 38px;
+		padding: 0 10px;
+		font-size: var(--text-sm);
+		font-weight: 500;
+		color: var(--fg-3);
+		transition: color var(--dur-1) var(--ease);
+	}
+	.subtab:first-child {
+		margin-left: -10px;
+	}
+	.subtab::after {
+		content: '';
+		position: absolute;
+		left: 10px;
+		right: 10px;
+		bottom: -1px;
+		height: 2px;
+		border-radius: 2px 2px 0 0;
+		background: var(--fg);
+		transform: scaleX(0);
+		transition: transform var(--dur-2) var(--ease-out);
+	}
+	.subtab:hover,
+	.subtab.active {
+		color: var(--fg);
+	}
+	.subtab.active::after {
+		transform: none;
+	}
+	.subcount {
+		min-width: 18px;
+		height: 18px;
+		padding: 0 5px;
+		border-radius: 9px;
+		background: var(--hover);
+		font-size: var(--text-2xs);
+		font-weight: 500;
+		color: var(--fg-2);
+		display: inline-grid;
+		place-items: center;
+	}
+	.subtab.active .subcount {
+		background: var(--active);
+		color: var(--fg);
+	}
 	.block {
 		margin-bottom: 36px;
 		min-width: 0;
