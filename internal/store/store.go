@@ -135,6 +135,53 @@ var migrations = []string{
 		updated_by TEXT NOT NULL,
 		PRIMARY KEY (project_id, revision)
 	);`,
+
+	// 4: todos. Per-lane numbered work items (optionally belonging to a
+	// project) with Markdown bodies, title/body revision snapshots (last 10),
+	// and append-only progress notes.
+	`CREATE TABLE lane_todo_seq (
+		lane_id TEXT PRIMARY KEY REFERENCES lanes(id) ON DELETE CASCADE,
+		next_number INTEGER NOT NULL
+	);
+	CREATE TABLE todos (
+		id TEXT PRIMARY KEY,
+		lane_id TEXT NOT NULL REFERENCES lanes(id) ON DELETE CASCADE,
+		number INTEGER NOT NULL,
+		project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+		title TEXT NOT NULL,
+		body TEXT NOT NULL,
+		status TEXT NOT NULL,
+		priority TEXT NOT NULL,
+		tags TEXT NOT NULL,
+		revision INTEGER NOT NULL,
+		claimed_by TEXT NOT NULL DEFAULT '',
+		started_at INTEGER,
+		completed_at INTEGER,
+		created_at INTEGER NOT NULL,
+		created_by TEXT NOT NULL,
+		updated_at INTEGER NOT NULL,
+		updated_by TEXT NOT NULL
+	);
+	CREATE UNIQUE INDEX todos_lane_number ON todos(lane_id, number);
+	CREATE INDEX todos_lane_project ON todos(lane_id, project_id, status);
+	CREATE INDEX todos_lane_status ON todos(lane_id, status, updated_at);
+	CREATE TABLE todo_revisions (
+		todo_id TEXT NOT NULL REFERENCES todos(id) ON DELETE CASCADE,
+		revision INTEGER NOT NULL,
+		title TEXT NOT NULL,
+		body TEXT NOT NULL,
+		updated_at INTEGER NOT NULL,
+		updated_by TEXT NOT NULL,
+		PRIMARY KEY (todo_id, revision)
+	);
+	CREATE TABLE todo_notes (
+		id TEXT PRIMARY KEY,
+		todo_id TEXT NOT NULL REFERENCES todos(id) ON DELETE CASCADE,
+		body TEXT NOT NULL,
+		actor TEXT NOT NULL,
+		created_at INTEGER NOT NULL
+	);
+	CREATE INDEX todo_notes_todo ON todo_notes(todo_id, created_at);`,
 }
 
 // Open opens (creating if needed) the database in dataDir and migrates it.
