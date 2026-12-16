@@ -112,8 +112,27 @@ api PATCH "/lanes/$lane/projects/$storefront_id" \
 api PATCH "/lanes/$lane/projects/$storefront_id" \
   "{\"context\":\"# Storefront\\n\\nCustomer-facing web app and checkout API, deployed from \`build-box\` and developed locally on \`macbook-pro\`.\\n\\n## Rules\\n\\n- Create a linked git worktree for each feature branch; leave \`main\` clean.\\n- Run \`pnpm test\` locally and integration suites on \`build-box\`.\\n- Use the \`deploy-preview\` skill on \`build-box\` for staging builds.\\n\\n## Status\\n\\nCheckout v2 is in staging; Apple Pay webhook retries are under load test.\"}" >/dev/null
 
-api POST "/lanes/$lane/projects" \
-  "{\"name\":\"inference-eval\",\"locations\":[{\"machine_id\":\"$box_id\",\"path\":\"~/work/inference-eval\"}],\"context\":\"# Inference eval\\n\\nLatency and throughput benchmark harness for local model serving on \`build-box\`.\\n\\n## Rules\\n\\n- Check GPU utilization with \`nvidia-smi\` before starting a sweep.\\n- Archive result JSON under \`results/\` and compare against the \`main\` baseline.\"}" >/dev/null
+eval_id=$(api POST "/lanes/$lane/projects" \
+  "{\"name\":\"inference-eval\",\"locations\":[{\"machine_id\":\"$box_id\",\"path\":\"~/work/inference-eval\"}],\"context\":\"# Inference eval\\n\\nLatency and throughput benchmark harness for local model serving on \`build-box\`.\\n\\n## Rules\\n\\n- Check GPU utilization with \`nvidia-smi\` before starting a sweep.\\n- Archive result JSON under \`results/\` and compare against the \`main\` baseline.\"}" | field id)
+
+# Seed sample todos across projects and lane inbox
+api POST "/lanes/$lane/todos" \
+  "{\"project_id\":\"$storefront_id\",\"title\":\"Verify Apple Pay webhook retry backoff under load\",\"status\":\"in_progress\",\"priority\":\"high\",\"tags\":[\"checkout\",\"reliability\"],\"body\":\"## Goal\\nEnsure duplicate Apple Pay webhooks remain idempotent when Stripe retries during traffic spikes.\\n\\n## Checklist\\n- [x] Add idempotency key unique index\\n- [x] Replay 500 concurrent callbacks on staging\\n- [ ] Verify dead-letter alerting threshold\\n- [ ] Update runbook and close #2\",\"note\":\"Replayed 500 callbacks on build-box staging; zero duplicate charges observed.\"}" >/dev/null
+
+api POST "/lanes/$lane/todos" \
+  "{\"project_id\":\"$storefront_id\",\"title\":\"Confirm merchant certificate renewal window\",\"status\":\"blocked\",\"priority\":\"high\",\"tags\":[\"ops\",\"apple-pay\"],\"body\":\"Renewal automation depends on the finance team's new Apple Developer role before cutting over staging (see #1).\",\"note\":\"Waiting on finance admin to approve certificate role in App Store Connect.\"}" >/dev/null
+
+api POST "/lanes/$lane/todos" \
+  "{\"project_id\":\"$storefront_id\",\"title\":\"Drop legacy v1 checkout feature flag after rollout\",\"status\":\"open\",\"priority\":\"low\",\"tags\":[\"cleanup\"],\"body\":\"Once checkout v2 has been at 100% for 7 days, remove \`CHECKOUT_V1_FALLBACK\` and delete \`src/checkout/v1/\`.\\n\\n- [ ] Confirm zero v1 hits in logs\\n- [ ] Remove flag and dead routes\"}" >/dev/null
+
+api POST "/lanes/$lane/todos" \
+  "{\"project_id\":\"$eval_id\",\"title\":\"Compare FP8 KV-cache throughput on 32B batch=8\",\"status\":\"open\",\"priority\":\"normal\",\"tags\":[\"gpu\",\"benchmark\"],\"body\":\"Run \`gpu-benchmarks\` skill on \`build-box\` against \`main\` baseline and store JSON under \`results/fp8-kv/\`.\\n\\n- [ ] Capture p50 / p99 TTFT\\n- [ ] Record peak VRAM delta\"}" >/dev/null
+
+api POST "/lanes/$lane/todos" \
+  "{\"title\":\"Rotate nightly ZFS backup verification key on nas\",\"status\":\"open\",\"priority\":\"normal\",\"tags\":[\"infra\"]}" >/dev/null
+
+api POST "/lanes/$lane/todos" \
+  "{\"project_id\":\"$storefront_id\",\"title\":\"Migrate checkout API to Node 24 LTS\",\"status\":\"done\",\"priority\":\"normal\",\"tags\":[\"infra\"],\"body\":\"Upgraded Docker base image and verified pnpm lockfile on \`build-box\`.\",\"note\":\"Merged and deployed to staging.\"}" >/dev/null
 
 sleep 2
 echo "Lanesh dev server: $URL  (admin token: $TOKEN)"

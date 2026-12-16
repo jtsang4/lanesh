@@ -16,7 +16,7 @@ Lanesh 把分散在多台机器上的 Agent skill、执行环境与共享项目�
   - 了解某台机器的环境和已安装的全局 skill，或跨机器快速检索 skill
   - 按需读取与搜索 skill 的 `SKILL.md` 及其附属文件
   - 在指定机器上执行命令、读写文件、在机器之间传输文件
-  - 读取与更新 Lane 内的项目上下文，并实时检查各项目位置的状态（路径存在性、Git 分支/worktree、`AGENTS.md` / `CLAUDE.md`）
+  - 读取与更新 Lane 内的项目上下文与待办事项（Todo），并实时检查各项目位置的状态（路径存在性、Git 分支/worktree、`AGENTS.md` / `CLAUDE.md`）
 
 ### 1.2 要解决的问题
 
@@ -66,6 +66,7 @@ v1 不包含（见 §16 路线图）：
 | **Access key** | Lane 级凭证，Agent 用它调用该 Lane 的 MCP 端点 |
 | **Briefing** | `describe_machine` 返回的简报令牌，其他操作该机器的工具都需要它 |
 | **Project** | Lane 内的项目记录：包含工作所在的机器与路径（Locations），以及面向 Agent 的 Markdown 说明（Context）和修订历史 |
+| **Todo** | Lane 内按序号递增（`#1`、`#2`…）的待推进工作项，可归属项目或放在 Lane 收件箱，含 Markdown 方案正文、标题/正文修订历史与追加式进展记录 |
 
 ## 3. 架构
 
@@ -431,9 +432,9 @@ Web UI 会为常见客户端生成可以直接复制的配置。
 
 - 在两台机器之间传输文件或目录，见 §7。返回文件数、字节数和已校验的 `sha256`；涉及调用方本机 `(you)` 时免传本机简报令牌。
 
-**`get_project(project?)`**、**`update_project(project, ...)`**
+**`get_project(project?)`**、**`update_project(project, ...)`**、**`get_todo(id?, ...)`**、**`update_todo(id?, ...)`**
 
-项目工具，见 §8.5。
+项目与待办工具，见 §8.5 与 §8.6。
 
 **与旧版本守护进程的兼容**
 
@@ -519,13 +520,38 @@ Web UI 会为常见客户端生成可以直接复制的配置。
 
 **工具**
 
-- `get_project(project?)`：不传项目时列出项目名和说明的第一段；传项目时返回修订号、各位置及其检查结果、说明全文。
+- `get_project(project?)`：不传项目时列出项目名、未完成待办数和说明的第一段；传项目时返回修订号、各位置及其检查结果、说明全文，以及该项目最多 10 条未完成待办的紧凑摘要。
 - `update_project(project, create?, rename?, old_text?, new_text?, context?, revision?, add_locations?, remove_locations?)`：
   - 修改说明优先用 `old_text` / `new_text` 局部替换：`old_text` 必须在说明中恰好出现一次，否则失败并提示重新读取，所以不会覆盖别人的修改，也不用把整篇说明发回来。只给 `new_text` 时追加到末尾。
   - `context` 整篇替换说明，必须带上读取时的 `revision`；项目在此之后被改过时失败。
   - `add_locations` / `remove_locations` 增删位置，机器按名称指定。
   - 新建必须写 `create: true`，避免写错名称时误建项目。
 - 两个工具都不需要简报令牌：它们只读写 Server 上的数据，检查位置时也不在机器上执行命令。
+
+### 8.6 待办（Todo）
+
+待办用于承接未来要推进的想法、拆解方案与跨会话交接，与 `Project.Context` 形成渐进加载分层：`Project.Context` 保存常驻的项目规则与入口，`Todo` 保存按需展开的离散工作项。待办全部保存在 Server 的 SQLite 中，不依赖任何守护进程在线。
+
+**数据结构**
+
+- **编号**：每条待办拥有内部 ID（`tdo_…`）与 Lane 内单调递增的整数序号（`#1`、`#2`…，删除不复用），口头对话、CLI、MCP 与 Markdown 引用（`#12`）无需额外拼项目名。
+- **归属**：可选关联一个 Project（`project_id`）；不指定项目时归入 Lane 收件箱。删除项目时将关联待办解绑到收件箱，不丢失记录。
+- **状态机**：`open`（默认待办）、`in_progress`（推进中，记录 `claimed_by` 与 `started_at`）、`blocked`（受阻 / 待人工介入）、`done`（已完成，记录 `completed_at`）、`canceled`（已取消，保留决策记录）。
+- **优先级与标签**：`priority` 为 `high` / `normal`（默认）/ `low`；`tags` 为轻量小写标签数组（最多 10 个，无空格）。
+- **正文（`body`）与修订历史**：自由格式 Markdown（上限 20 KB），承载目标、方案、文件路径与 `- [ ]` 验收清单（服务端自动统计完成进度，Web UI 阅读态支持直接勾选与 `#12` 自动引用跳转）。每次修改递增 `revision` 供乐观锁校验；标题或正文变化时在 `todo_revisions` 保存快照，保留最近 10 个版本，方便审阅与恢复 Agent 的编辑。
+- **进展记录（`todo_notes`）**：append-only 时间线笔记（单条上限 4 KB），记录交接上下文、阻塞原因与完成结论；追加笔记不递增 `revision`，不会与正文编辑产生冲突，也可与状态流转同次提交。
+
+**工具**
+
+- `get_todo(id?, project?, status?, tag?, query?, limit?)`：
+  - 传 `id`（如 `12`、`#12` 或 `tdo_…`）时返回单条完整元信息、正文全文与进展记录。
+  - 不传 `id` 时按条件返回紧凑摘要列表（默认 `status: "active"` 即 `in_progress` / `blocked` / `open`，按状态与优先级排序，默认上限 30、最高 100）。
+- `update_todo(id?, project?, title?, status?, priority?, tags?, old_text?, new_text?, body?, revision?, note?)`：
+  - 省略 `id` 时新建（要求 `title`，`project` 可选）；传 `id` 时更新已有待办。
+  - 正文编辑与 `update_project` 一致：优先用 `old_text` / `new_text` 局部精确替换或追加，`body` 整篇替换必须带 `revision`。
+  - 支持单次调用同时改状态并追加 `note`；当目标待办已由其他 access key 认领为 `in_progress` 时，在返回结果中显式提示防撞车。
+  - MCP 不开放物理删除，清理或作废统一使用 `status: "canceled"`（可附 `note` 说明原因）；物理删除仅限管理员 API / Web UI。
+- 两个工具同样不需要简报令牌，修改均记入审计日志（`todo.create` / `todo.update` / `todo.note` / `todo.delete`）。`Instructions` 的项目概览行会在存在未完成待办时附带计数（如 `storefront (3 todos)`）。
 
 ## 9. Server
 
@@ -572,6 +598,7 @@ Server 本身只监听 HTTP，TLS 由反向代理（例如 Coolify / Traefik）�
 - `skill_history`：`lane_id`、`machine_id`、`hash`、`index_json`、`seq`（每台机器内单调递增的序号，不依赖时钟精度）。每个 (Lane, 机器) 保留最近 20 个 skill 索引版本，用于生成变化报告（§8.4）
 - `admin_sessions`：Web UI 登录会话
 - `projects`：`id`、`lane_id`、`name`、`context`、`locations`（JSON：机器 ID 和路径）、`revision`、`created_at`、`updated_at`、`updated_by`；`project_revisions` 保存每个修订的完整快照，保留最近 20 个（迁移 3）
+- `todos`：`id`、`lane_id`、`number`、`project_id`（可空）、`title`、`body`、`status`、`priority`、`tags`（JSON）、`revision`、`claimed_by`、`started_at`、`completed_at`、`created_at`、`created_by`、`updated_at`、`updated_by`；配合 `lane_todo_seq`（Lane 内单调序号）、`todo_revisions`（最近 10 个标题/正文快照）与 `todo_notes`（append-only 进展记录）（迁移 4）
 - `audit_log`：`id`、`ts`、`lane_id`、`actor`（access/join key ID、machine ID 或 `admin`）、`action`、`machine_id`、`detail`、`result`
 
 数据库迁移内置在二进制中，启动时自动执行，只追加新的迁移，不修改已发布的迁移。迁移 2 为审计日志的分页补齐了索引：按 Lane（以及按机器、动作、发起者筛选）倒序取一页时直接沿索引读取，不对整个 Lane 的记录排序。
@@ -580,6 +607,7 @@ Server 本身只监听 HTTP，TLS 由反向代理（例如 Coolify / Traefik）�
 
 - 审计日志：按 ID 游标翻页（`before` 为上一页最后一条的 ID），新记录插入不会造成重复或遗漏。前端每页 50 条，"加载更多"追加下一页，并轮询最新一页。
 - 凭证：被吊销和过期的凭证会一直保留，按 `limit` / `offset` 分页，有效的排在前面，再按创建时间倒序；总数在 `X-Total-Count` 响应头中。前端 join key 和 access key 各自分页，每页 20 个。
+- 待办：按 `limit` / `offset` 分页（总数在 `X-Total-Count` 响应头中），支持按项目、状态、优先级、标签和关键词筛选；前端每页 50 条并支持加载更多。
 - 机器、Lane 和 skill 列表数量有限，不分页。
 
 ### 9.4 审计
@@ -599,7 +627,8 @@ Server 本身只监听 HTTP，TLS 由反向代理（例如 Coolify / Traefik）�
   - skill：按机器浏览，渲染 `SKILL.md`，查看文件树；标出不同机器上同名 skill 的内容是否一致
   - 凭证：发放（明文只显示一次）、吊销、最后使用时间；分页显示
   - 接入片段：各系统的安装加 join 命令；Claude Code、Codex、Cursor 等客户端的 MCP 配置
-  - 项目：列表；详情页查看各位置的实时检查结果并增删位置，编辑说明（Markdown，保存时如果已被别人修改，提示选择载入最新还是覆盖），查看和恢复历史修订
+  - 项目：列表（含各项目未完成待办数）；详情页分「概览」（实时位置检查、Markdown 说明与 20 条修订历史恢复）与「待办」（该项目专属待办工作区）两个子页签
+  - 待办：Lane 级全局工作台（支持按状态分组、跨项目筛选、搜索、快速新建）；详情页支持状态/优先级/归属项目/标签维护、Markdown 方案编辑与冲突处理、阅读态直接勾选 `- [ ]` 复选框与 `#编号` 引用跳转、最近 10 次正文修订对比恢复、时间线进展记录，以及一键复制面向 Agent 的推进/调研指令
   - 活动：审计日志，可按机器、动作和凭证筛选，分页加载
 - 实例信息：Server 版本、数据目录、连接数。
 
@@ -698,6 +727,7 @@ Windows 有两处特殊处理：
 | `lanesh read` / `write` / `edit` / `ls` / `grep` | 读写、局部替换、列目录与搜索远端文件（`<machine>:<path>`） |
 | `lanesh cp <src> <dst> [--overwrite]` | 跨机器或本机与远端互拷（本机已加入同一 Lane 时自动走流式 `/transfer`，否则对 ≤1 MiB 单文件自动回退内联读写） |
 | `lanesh project list` / `get <p>` / `update <p>` | 读写共享项目及其位置实时探侦结果 |
+| `lanesh todo list` / `add` / `show` / `update` / `start\|block\|done\|cancel\|reopen` / `note` | 管理共享待办、状态流转与进展记录 |
 | `lanesh server` | 运行 Server |
 | `lanesh join <lane-url> --key <join-key> [--name] [--no-exec] [--no-service]` | 加入 Lane，把当前二进制复制到受管目录，安装并启动后台服务 |
 | `lanesh leave <lane> [--keep-service]` | 离开 Lane 并通知 Server；没有剩余 Lane 时卸载服务 |
@@ -831,7 +861,7 @@ docs/                      # 设计、管理 API、发布流程
 - **核心链路**：Server（Lane、凭证、加入、WebSocket 控制通道）+ 守护进程（握手、心跳、重连）+ SQLite 持久化与迁移
 - **MCP 与 skill 体系**：`list_machines`、`describe_machine`、`find_skills`、`read_skill`、`grep`，非阻塞简报更新通知与精简 diff 拦截，结果与工具 Schema 上下文预算，SSE 心跳保活
 - **执行、文件与消费侧 CLI**：`exec` 与支持双流/条件等待/正则唤醒的 `job_read`、`read_file`（行范围 + 原生图片返回）、`edit_file`（局部替换 diff + 整文件写入）、`list_dir`、`grep`、支持分段上传/gzip/sha256 的 `transfer`，以及无状态消费侧 JSON API 与 `lanesh connect / exec / cp / read / write / edit / ls / grep / jobs / project` 客户端命令，macOS / Linux / Windows 三平台适配
-- **项目上下文**：`get_project` / `update_project`、位置实时检查（`path.inspect`，含软链接真实路径与短 Git commit）、Markdown 上下文与 20 条修订历史/恢复
+- **项目与待办上下文**：`get_project` / `update_project`（位置实时探侦、Markdown 上下文与 20 条修订历史）、`get_todo` / `update_todo`（按 Lane 递增编号、状态机与认领防撞车、10 条正文修订快照、append-only 进展笔记、Web UI 交互式复选框与一键复制 Agent 指令、`lanesh todo` CLI）
 - **运维与分发**：后台服务管理、`doctor`、自动升级、npm 启动器、安装脚本、GoReleaser 与 GHCR 镜像、嵌入式 SvelteKit 管理界面
 
 ### 后续规划

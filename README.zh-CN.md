@@ -16,7 +16,7 @@ Lanesh 为 Agent 提供一个可访问你所有机器的 MCP 端点。通过它�
 - **按需读取和搜索** skill 的 `SKILL.md`、脚本与参考文件
 - **在指定机器上执行命令**，包括长时间运行的后台任务
 - **在机器之间传输**文件和目录
-- **共享项目**，提供实时位置检查（Git 分支、worktree、`AGENTS.md` / `CLAUDE.md`）与 Markdown 说明
+- **共享项目与待办**，提供实时位置检查（Git 分支、worktree、`AGENTS.md` / `CLAUDE.md`）、Markdown 说明，以及按序号编号、支持跨会话接力与进展记录的待办清单
 
 自带的 Web 管理界面可以查看所有 Lane、机器、项目和 skill，管理凭证，并记录 Agent 所有操作的审计日志。
 
@@ -135,7 +135,8 @@ Cursor：添加到全局的 `~/.cursor/mcp.json`。Web 管理界面会为上述�
 | `edit_file` | 唯一匹配局部编辑（支持单次或原子批量修改并返回 diff），或整文件写入（≤ 1 MiB） |
 | `list_dir` / `grep` | 紧凑目录树浏览，以及在文件系统路径或 skill 目录内进行文本/正则检索 |
 | `transfer` | 在两台机器之间流式传输文件或目录并返回已校验的 SHA-256 |
-| `get_project` / `update_project` | 读取或更新项目：实时位置探侦（软链接真实路径、Git 分支/短提交、worktree、`AGENTS.md`/`CLAUDE.md`）与 Markdown 说明 |
+| `get_project` / `update_project` | 读取或更新项目：实时位置探侦（软链接真实路径、Git 分支/短提交、worktree、`AGENTS.md`/`CLAUDE.md`）、Markdown 说明与未完成待办摘要 |
+| `get_todo` / `update_todo` | 创建、筛选、读取、打磨、认领（`in_progress`）或收口项目/Lane 级待办，支持 Markdown 方案、清单、修订历史与追加式进展记录 |
 
 **项目（Project）**记录某项工作在哪些机器的哪些路径上（可配置多个），以及写给 Agent 的自由格式 Markdown 说明：项目是什么、有哪些规则、当前进展到哪里。位置信息只是指引，不是限制。每次读取项目时，Lanesh 都会到对应机器上实时检查各个位置（路径是否存在、软链接真实路径、当前 Git 分支与短提交哈希、是否为 worktree、是否包含 `AGENTS.md` 或 `CLAUDE.md`），避免机器侧的状态信息过时。你可以在 Web 管理界面、CLI 或直接让 Agent 维护项目。
 
@@ -158,6 +159,8 @@ lanesh read devbox:~/repo/main.go --lines 1-60
 lanesh edit devbox:~/app/config.yaml --old "debug: false" --new "debug: true"
 lanesh ls devbox:~/repo && lanesh grep devbox:~/repo "TODO" --glob "*.go"
 lanesh project get storefront
+lanesh todo list --project storefront
+lanesh todo add "支持 SSE 断线重连" --project storefront -p high
 ```
 
 ## 安装 CLI

@@ -16,7 +16,7 @@ Lanesh gives an agent one MCP endpoint that reaches all of your machines. Throug
 - **Read** and search a skill's `SKILL.md`, scripts and references on demand
 - **Run** commands on a specific machine, including long-running background jobs
 - **Move** files and directories between machines
-- **Share projects** with live location checks (Git branch, worktree, `AGENTS.md` / `CLAUDE.md`) and Markdown context
+- **Share projects & todos** with live location checks (Git branch, worktree, `AGENTS.md` / `CLAUDE.md`), Markdown context, and numbered cross-session todos with progress notes
 
 A web UI shows every lane, machine, project and skill, manages keys, and keeps an audit log of everything agents do.
 
@@ -135,7 +135,8 @@ Any MCP client that supports Streamable HTTP works. Pass the access key as `Auth
 | `edit_file` | Surgical unique-match edits (single or atomic batch with unified diff) or whole-file writes up to 1 MiB |
 | `list_dir` / `grep` | Compact directory trees and text/regex search across paths or skills |
 | `transfer` | Stream a file or directory from one machine to another with verified SHA-256 |
-| `get_project` / `update_project` | Read or change a project: live locations (real path, Git branch/commit, worktree, `AGENTS.md`/`CLAUDE.md`) and Markdown context |
+| `get_project` / `update_project` | Read or change a project: live locations (real path, Git branch/commit, worktree, `AGENTS.md`/`CLAUDE.md`), Markdown context, and active todo summary |
+| `get_todo` / `update_todo` | Create, list, read, refine, claim (`in_progress`), or complete numbered project/lane todos with Markdown specs, checklists, revision history, and progress notes |
 
 A **project** says where some work lives (a machine and a path, or several) and what an agent should know about it: free Markdown for what it is, its rules and where it stands. Locations are a guide, not a limit. Reading a project checks each location on its machine (does the path exist, canonical symlink path, Git branch and short commit, worktree, `AGENTS.md` or `CLAUDE.md`), so nothing that a machine can report goes stale. Manage projects in the web UI, via the CLI, or through an agent.
 
@@ -158,6 +159,8 @@ lanesh read devbox:~/repo/main.go --lines 1-60
 lanesh edit devbox:~/app/config.yaml --old "debug: false" --new "debug: true"
 lanesh ls devbox:~/repo && lanesh grep devbox:~/repo "TODO" --glob "*.go"
 lanesh project get storefront
+lanesh todo list --project storefront
+lanesh todo add "Add SSE reconnect" --project storefront -p high
 ```
 
 ## Installing the CLI

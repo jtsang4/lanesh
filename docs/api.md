@@ -58,12 +58,27 @@ A project names where some work lives (`locations`: a machine and a path each) a
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/lanes/{lane}/projects` | Projects by name: `id`, `name`, `summary` (the first paragraph of the context), `locations` with `machine_name`, `online` and `removed` (when the machine left the lane), `revision`, `updated_at`, `updated_by` (resolved actor name). |
+| `GET` | `/lanes/{lane}/projects` | Projects by name: `id`, `name`, `summary` (the first paragraph of the context), `locations` with `machine_name`, `online` and `removed` (when the machine left the lane), `todo_counts` (`active`, `open`, `in_progress`, `blocked`), `revision`, `updated_at`, `updated_by` (resolved actor name). |
 | `POST` | `/lanes/{lane}/projects` | Body `{"name", "context"?, "locations"?: [{"machine_id", "path"}]}`. Returns `201` with the project. `409` if the lane has a project of that name (ignoring case). |
-| `GET` | `/lanes/{lane}/projects/{project}` | The project (including `updated_by_name`), with each location checked on its machine now: `removed` if the machine left the lane, `info` (`resolved`, `real_path`, `exists`, `dir`, `git`, `branch`, `commit`, `worktree`, `agent_files`, `error`), or a `note` saying why it was not checked. |
+| `GET` | `/lanes/{lane}/projects/{project}` | The project (including `updated_by_name` and `todo_counts`), with each location checked on its machine now: `removed` if the machine left the lane, `info` (`resolved`, `real_path`, `exists`, `dir`, `git`, `branch`, `commit`, `worktree`, `agent_files`, `error`), or a `note` saying why it was not checked. |
 | `PATCH` | `/lanes/{lane}/projects/{project}` | Body with any of `name`, `context`, `locations` (the whole list), and `base_revision`. Returns `409` if the new name collides with another project (ignoring case), or with the current `project` if `base_revision` is stale. |
-| `DELETE` | `/lanes/{lane}/projects/{project}` | Deletes the project and its history. Files on machines are not touched. |
+| `DELETE` | `/lanes/{lane}/projects/{project}` | Deletes the project and its history. Any todos in the project remain unassigned in the lane inbox. Files on machines are not touched. |
 | `GET` | `/lanes/{lane}/projects/{project}/revisions` | The last 20 revisions, newest first, each a full snapshot (`revision`, `name`, `context`, `locations`, `updated_at`, `updated_by`, `updated_by_name`). Restore one by sending its fields with `PATCH`. |
+
+## Todos
+
+A todo is a lane-numbered work item (`#1`, `#2`, …) optionally linked to a project, with a Markdown body (up to 20 KB), last-10 title/body revision snapshots, and append-only progress notes (up to 4 KB each). `{todo}` is a todo number (e.g. `12`) or ID (`tdo_…`).
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/lanes/{lane}/todos` | Lists todos matching optional query params: `project` (project ID/name or `none` for inbox), `status` (`active` default, `open`, `in_progress`, `blocked`, `done`, `canceled`, `closed`, `all`), `priority` (`high`, `normal`, `low`), `tag`, `q` (substring / `#number`), `sort` (`default`, `updated`, `newest`), `limit` (max 200; `0` returns count only) and `offset`. `X-Total-Count` reports matching count. |
+| `POST` | `/lanes/{lane}/todos` | Body `{"title", "project_id"?, "body"?, "status"?, "priority"?, "tags"?, "note"?}`. Returns `201` with the created todo and notes. |
+| `GET` | `/lanes/{lane}/todos/{todo}` | Returns the todo with resolved actor names, checklist counts, and chronological `notes`. |
+| `PATCH` | `/lanes/{lane}/todos/{todo}` | Body with any of `project_id`, `title`, `body`, `status`, `priority`, `tags`, `note`, and `base_revision`. Returns `409` with the current `todo` when `base_revision` is stale. |
+| `DELETE` | `/lanes/{lane}/todos/{todo}` | Permanently deletes the todo, its revisions, and its notes. |
+| `GET` | `/lanes/{lane}/todos/{todo}/revisions` | The last 10 title/body revisions, newest first. Restore one by sending its `title` and `body` with `PATCH`. |
+| `POST` | `/lanes/{lane}/todos/{todo}/notes` | Body `{"body", "status"?}`. Appends a progress note (without bumping `revision` unless `status` also changes) and returns `201` with the updated todo detail. |
+| `DELETE` | `/lanes/{lane}/todos/{todo}/notes/{note}` | Deletes a single note from the todo. |
 
 ## Audit log
 
@@ -83,6 +98,7 @@ Each entry has `id`, `time`, `lane_id`, `actor` (a key ID, a machine ID or `admi
 | `machine.join`, `machine.leave`, `machine.remove` | Membership changes |
 | `key.create`, `key.revoke`, `lane.create`, `lane.delete` | Administrative changes |
 | `project.create`, `project.update`, `project.delete` | Project changes by the admin or an agent (`name`, `revision`, `changes`) |
+| `todo.create`, `todo.update`, `todo.note`, `todo.delete` | Todo changes and progress notes by the admin or an agent (`number`, `project`, `title`, `revision`, `changes`) |
 
 Command output and file contents are never stored.
 
@@ -96,7 +112,7 @@ These are not part of the admin API but are listed for completeness:
 | `GET` | `/lanes/{lane}/connect` | machine credential | Daemon WebSocket (control protocol, see the design document §6). |
 | `DELETE` | `/lanes/{lane}/membership` | machine credential | A machine leaves the lane. |
 | `GET`, `POST`, `DELETE` | `/lanes/{lane}/mcp` | access key (`Authorization: Bearer` or `?key=`) | MCP Streamable HTTP endpoint. Optional `X-Lanesh-Machine` header or `?machine=` names the agent's own machine. |
-| `GET`, `POST` | `/lanes/{lane}/v1/*` | access key (`Authorization: Bearer`) | Stateless JSON consumer API used by the `lanesh` client CLI: `GET /machines`, `GET /machines/{m}/describe`, `GET /skills`, `POST /machines/{m}/skills/{read,grep}`, `POST /machines/{m}/exec`, `GET /machines/{m}/jobs`, `POST /machines/{m}/jobs/{job}/{read,write,kill}`, `POST /machines/{m}/files/{read,write,edit,list,grep}`, `POST /transfer`, `GET /projects`, `GET /projects/{project}`, `POST /projects/update`. |
+| `GET`, `POST` | `/lanes/{lane}/v1/*` | access key (`Authorization: Bearer`) | Stateless JSON consumer API used by the `lanesh` client CLI: `GET /machines`, `GET /machines/{m}/describe`, `GET /skills`, `POST /machines/{m}/skills/{read,grep}`, `POST /machines/{m}/exec`, `GET /machines/{m}/jobs`, `POST /machines/{m}/jobs/{job}/{read,write,kill}`, `POST /machines/{m}/files/{read,write,edit,list,grep}`, `POST /transfer`, `GET /projects`, `GET /projects/{project}`, `POST /projects/update`, `GET /todos`, `GET /todos/{todo}`, `POST /todos/update`. |
 | `POST`, `GET` | `/transfers/{id}/upload`, `/transfers/{id}/download` | one-time ticket | Transfer data streams. Uploads may be split into `?part=N` requests, each preceded by an empty `?part=N&wait=1`, the last one with `final=1`; `202` asks for a request again (see design §7). |
 | `GET` | `/install.sh`, `/install.ps1` | none | Install scripts for the server's version. |
 | `GET` | `/healthz` | none | `{"status": "ok", "version": "…"}` |
