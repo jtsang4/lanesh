@@ -305,8 +305,15 @@ func (s *Server) mcpServer(r *http.Request) *sdkmcp.Server {
 	}
 	var projects []string
 	if ps, err := s.store.ListProjects(r.Context(), laneID); err == nil {
+		counts, _, _ := s.store.ActiveTodoCounts(r.Context(), laneID)
 		for _, p := range ps {
-			projects = append(projects, p.Name)
+			label := p.Name
+			if n := counts[p.ID].Active; n == 1 {
+				label += " (1 todo)"
+			} else if n > 1 {
+				label += fmt.Sprintf(" (%d todos)", n)
+			}
+			projects = append(projects, label)
 		}
 	}
 	instructions := mcp.Instructions(machines, projects)

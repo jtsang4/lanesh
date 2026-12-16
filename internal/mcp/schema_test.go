@@ -12,9 +12,9 @@ import (
 
 func TestMCPSchemaContextBudget(t *testing.T) {
 	const (
-		maxTools      = 15
-		maxTotalBytes = 10_000
-		maxEstTokens  = 2500
+		maxTools      = 17
+		maxTotalBytes = 12_000
+		maxEstTokens  = 3000
 		maxDescBytes  = 140
 	)
 	ctx := context.Background()

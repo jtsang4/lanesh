@@ -52,6 +52,9 @@ func (s *Server) consumerAPI() http.Handler {
 	mux.HandleFunc("GET /lanes/{lane}/v1/projects", s.cListProjects)
 	mux.HandleFunc("GET /lanes/{lane}/v1/projects/{project}", s.cGetProject)
 	mux.HandleFunc("POST /lanes/{lane}/v1/projects/update", s.cUpdateProject)
+	mux.HandleFunc("GET /lanes/{lane}/v1/todos", s.cListTodos)
+	mux.HandleFunc("GET /lanes/{lane}/v1/todos/{todo}", s.cGetTodo)
+	mux.HandleFunc("POST /lanes/{lane}/v1/todos/update", s.cUpdateTodo)
 	return s.requireAccessKey(mux)
 }
 

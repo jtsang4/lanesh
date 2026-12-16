@@ -141,19 +141,21 @@ func (b backend) ActorName(ctx context.Context, laneID, actor string) string {
 
 // ProjectSummary is a project in the list of a lane's projects.
 type ProjectSummary struct {
-	ID        string             `json:"id"`
-	Name      string             `json:"name"`
-	Summary   string             `json:"summary"`
-	Locations []mcp.LocationView `json:"locations"`
-	Revision  int                `json:"revision"`
-	UpdatedAt time.Time          `json:"updated_at"`
-	UpdatedBy string             `json:"updated_by"`
+	ID         string             `json:"id"`
+	Name       string             `json:"name"`
+	Summary    string             `json:"summary"`
+	Locations  []mcp.LocationView `json:"locations"`
+	TodoCounts store.TodoCounts   `json:"todo_counts"`
+	Revision   int                `json:"revision"`
+	UpdatedAt  time.Time          `json:"updated_at"`
+	UpdatedBy  string             `json:"updated_by"`
 }
 
 // ProjectView is a project with its locations as their machines report them.
 type ProjectView struct {
 	store.Project
 	Locations     []mcp.LocationView `json:"locations"`
+	TodoCounts    store.TodoCounts   `json:"todo_counts"`
 	UpdatedByName string             `json:"updated_by_name"`
 }
 
@@ -191,9 +193,10 @@ func (s *Server) apiListProjects(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	removedNames, _ := s.store.MachineNames(r.Context(), l.ID, unique(removed))
+	todoCounts, _, _ := s.store.ActiveTodoCounts(r.Context(), l.ID)
 	out := make([]ProjectSummary, 0, len(ps))
 	for _, p := range ps {
-		sum := ProjectSummary{ID: p.ID, Name: p.Name, Summary: p.Summary(), Revision: p.Revision, UpdatedAt: p.UpdatedAt.UTC(),
+		sum := ProjectSummary{ID: p.ID, Name: p.Name, Summary: p.Summary(), TodoCounts: todoCounts[p.ID], Revision: p.Revision, UpdatedAt: p.UpdatedAt.UTC(),
 			UpdatedBy: s.actorName(r.Context(), l.ID, p.UpdatedBy), Locations: make([]mcp.LocationView, 0, len(p.Locations))}
 		for _, loc := range p.Locations {
 			lv := mcp.LocationView{MachineID: loc.MachineID, Path: loc.Path}
@@ -211,7 +214,13 @@ func (s *Server) apiListProjects(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) projectView(ctx context.Context, p store.Project) ProjectView {
 	p.CreatedAt, p.UpdatedAt = p.CreatedAt.UTC(), p.UpdatedAt.UTC()
-	return ProjectView{Project: p, Locations: s.inspectLocations(ctx, p.LaneID, p.Locations), UpdatedByName: s.actorName(ctx, p.LaneID, p.UpdatedBy)}
+	todoCounts, _, _ := s.store.ActiveTodoCounts(ctx, p.LaneID)
+	return ProjectView{
+		Project:       p,
+		Locations:     s.inspectLocations(ctx, p.LaneID, p.Locations),
+		TodoCounts:    todoCounts[p.ID],
+		UpdatedByName: s.actorName(ctx, p.LaneID, p.UpdatedBy),
+	}
 }
 
 func (s *Server) apiGetProject(w http.ResponseWriter, r *http.Request) {

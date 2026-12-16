@@ -67,7 +67,25 @@ func (t *Tools) getProject(ctx context.Context, c caller, in GetProjectInput) (*
 		out.raw(p.Context)
 		out.line("[lanesh] end context")
 	}
-	out.line("Change it with update_project (old_text/new_text, or context with revision %d).", p.Revision)
+	const projectTodoPreview = 10
+	if todos, total, err := t.backend.ListTodos(ctx, store.TodoFilter{
+		LaneID:    c.laneID,
+		ProjectID: p.ID,
+		Status:    store.TodoFilterActive,
+		Limit:     projectTodoPreview,
+	}); err == nil && total > 0 {
+		out.line("Active todos (%d):", total)
+		for _, td := range todos {
+			out.raw(t.formatTodoLine(ctx, c.laneID, td, false))
+		}
+		if total > len(todos) {
+			out.line("… and %d more (call get_todo(project=%q)).", total-len(todos), p.Name)
+		}
+		out.line("Read a todo with get_todo(id=%q) or add one with update_todo(project=%q, title=...).", fmt.Sprint(todos[0].Number), p.Name)
+	} else {
+		out.line("Active todos: none (add one with update_todo(project=%q, title=...)).", p.Name)
+	}
+	out.line("Change project with update_project (old_text/new_text, or context with revision %d).", p.Revision)
 	return &out, nil
 }
 
@@ -81,10 +99,14 @@ func (t *Tools) listProjects(ctx context.Context, c caller) (*text, error) {
 		out.line("[lanesh] this lane has no projects yet. Create one with update_project and create: true.")
 		return &out, nil
 	}
+	counts, _, _ := t.backend.ActiveTodoCounts(ctx, c.laneID)
 	out.line("[lanesh] %s in this lane:", plural(len(ps), "project", "projects"))
 	shown := 0
 	for _, p := range ps {
 		line := "- " + p.Name
+		if n := counts[p.ID].Active; n > 0 {
+			line += " (" + plural(n, "todo", "todos") + ")"
+		}
 		if s := p.Summary(); s != "" {
 			line += ": " + shorten(s, descMaxRunes)
 		}

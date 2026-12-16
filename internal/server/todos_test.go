@@ -1,0 +1,180 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/jtsang4/lanesh/internal/store"
+)
+
+func TestTodosEndToEnd(t *testing.T) {
+	h := newHarness(t)
+	sA := h.mcpClient(h.access)
+
+	// Issue a second access key to test multi-agent claiming warnings.
+	var keyB struct {
+		Token string `json:"token"`
+	}
+	h.api(http.MethodPost, "/api/v1/lanes/"+h.laneID+"/keys", map[string]any{"kind": "access", "name": "codex"}, &keyB, http.StatusCreated)
+	sB := h.mcpClient(keyB.Token)
+
+	// Empty state.
+	mustContain(t, "empty todos", mustCall(t, sA, "get_todo", nil), "no active todos in this lane")
+
+	// Create a project first.
+	mustCall(t, sA, "update_project", map[string]any{"project": "storefront", "create": true, "context": "# Storefront\nShop app."})
+
+	// Agent A creates a project todo and a lane-inbox todo.
+	out := mustCall(t, sA, "update_todo", map[string]any{
+		"project":  "storefront",
+		"title":    "Add SSE auto-reconnect",
+		"priority": "high",
+		"tags":     []string{"infra", "SSE"},
+		"body":     "## Goal\nReconnect dropped event streams.\n\n- [ ] Add backoff\n- [ ] Add tests",
+	})
+	mustContain(t, "create #1", out, `created todo #1 in project "storefront" (revision 1): Add SSE auto-reconnect`)
+
+	out = mustCall(t, sA, "update_todo", map[string]any{
+		"title": "Upgrade build-box CUDA",
+	})
+	mustContain(t, "create #2 inbox", out, `created todo #2 in lane inbox (revision 1): Upgrade build-box CUDA`, "Tip: add goal")
+
+	// get_project shows active todos inline, and Instructions reflect active todo counts.
+	projOut := mustCall(t, sA, "get_project", map[string]any{"project": "storefront"})
+	mustContain(t, "project inline todos", projOut, "Active todos (1):", "#1 [open] [high] Add SSE auto-reconnect (0/2) #infra #sse")
+	mustContain(t, "project list count", mustCall(t, sA, "get_project", nil), "- storefront (1 todo): Shop app.")
+
+	sFresh := h.mcpClient(h.access)
+	if instr := sFresh.InitializeResult().Instructions; !strings.Contains(instr, "Projects: storefront (1 todo)") {
+		t.Fatalf("expected active todo count in instructions, got:\n%s", instr)
+	}
+
+	// Agent A claims #1 and checks off first checklist item + appends progress note.
+	out = mustCall(t, sA, "update_todo", map[string]any{
+		"id":       "1",
+		"status":   "in_progress",
+		"old_text": "- [ ] Add backoff",
+		"new_text": "- [x] Add backoff",
+		"note":     "Started implementation on macbook-pro",
+	})
+	mustContain(t, "claim and edit", out, "todo #1 saved (revision 2): status open -> in_progress, body edited, note added")
+
+	// Agent B touches #1 while Agent A has it in_progress -> receives explicit claim warning.
+	out = mustCall(t, sB, "update_todo", map[string]any{
+		"id":   "#1",
+		"note": "Heads up, I also touched sse.go",
+	})
+	mustContain(t, "claim warning", out, "todo #1 saved (revision 2): note added", "was already in_progress (claimed by a")
+
+	// Body full replace requires revision and rejects stale revision.
+	if _, errText := call(t, sA, "update_todo", map[string]any{"id": "1", "body": "replace without rev"}); !strings.Contains(errText, "needs the revision") {
+		t.Fatalf("expected revision requirement, got: %q", errText)
+	}
+	if _, errText := call(t, sA, "update_todo", map[string]any{"id": "1", "body": "stale", "revision": 1}); !strings.Contains(errText, "changed since that revision") {
+		t.Fatalf("expected stale error, got: %q", errText)
+	}
+
+	// Read full details via get_todo(id=1).
+	detailOut := mustCall(t, sA, "get_todo", map[string]any{"id": "1"})
+	mustContain(t, "detail", detailOut,
+		`[lanesh] todo #1 "Add SSE auto-reconnect" (revision 2)`,
+		"Project: storefront",
+		"Status: in_progress (claimed by a",
+		"Checklist: 1/2 done",
+		"- [x] Add backoff",
+		"Notes (2):",
+		"Started implementation on macbook-pro",
+		"Heads up, I also touched sse.go",
+	)
+
+	// Filtering via get_todo list.
+	mustContain(t, "list by project", mustCall(t, sA, "get_todo", map[string]any{"project": "storefront"}),
+		"1 todo (active) in project \"storefront\":", "#1 [in_progress · a] [high] Add SSE auto-reconnect (1/2) #infra #sse (2 notes)")
+	mustContain(t, "list inbox", mustCall(t, sA, "get_todo", map[string]any{"project": "none"}),
+		"1 todo (active) in lane inbox", "#2 [open] Upgrade build-box CUDA")
+	mustContain(t, "list by tag", mustCall(t, sA, "get_todo", map[string]any{"tag": "sse"}), "#1 [in_progress")
+	mustContain(t, "list by query", mustCall(t, sA, "get_todo", map[string]any{"query": "CUDA"}), "#2 [open] Upgrade build-box CUDA")
+
+	// Mark #1 done with closing note; verify active list no longer includes it, done list does.
+	mustContain(t, "complete #1", mustCall(t, sA, "update_todo", map[string]any{
+		"id": "1", "status": "done", "note": "Merged in commit abc1234",
+	}), "status in_progress -> done, note added")
+	mustContain(t, "done list", mustCall(t, sA, "get_todo", map[string]any{"status": "done"}), "#1 [done]")
+
+	// Admin API: list, pagination header, patch with 409 conflict, revisions, notes, delete.
+	base := "/api/v1/lanes/" + h.laneID + "/todos"
+	var list []TodoView
+	h.api(http.MethodGet, base+"?status=all", nil, &list, http.StatusOK)
+	if len(list) != 2 {
+		t.Fatalf("admin list len = %d, want 2", len(list))
+	}
+
+	var detail TodoDetailView
+	h.api(http.MethodGet, base+"/1", nil, &detail, http.StatusOK)
+	if detail.Number != 1 || detail.Status != store.TodoDone || len(detail.Notes) != 3 {
+		t.Fatalf("admin detail: %+v", detail)
+	}
+
+	// Stale base_revision returns 409 with latest todo payload.
+	h.api(http.MethodPatch, base+"/1", map[string]any{"body": "conflict", "base_revision": 1}, nil, http.StatusConflict)
+	h.api(http.MethodPatch, base+"/1", map[string]any{"title": "Add SSE reconnect v2", "base_revision": detail.Revision}, &detail, http.StatusOK)
+	if detail.Title != "Add SSE reconnect v2" || detail.Revision != 4 {
+		t.Fatalf("admin patch: %+v", detail)
+	}
+
+	// Revision history captured creation (rev 1), body edit (rev 2), title edit (rev 4); skipped status-only rev 3.
+	var revs []TodoRevisionView
+	h.api(http.MethodGet, base+"/1/revisions", nil, &revs, http.StatusOK)
+	if len(revs) != 3 || revs[0].Revision != 4 || revs[1].Revision != 2 || revs[2].Revision != 1 {
+		t.Fatalf("unexpected todo revisions: %+v", revs)
+	}
+
+	// Admin note add + delete.
+	h.api(http.MethodPost, base+"/2/notes", map[string]any{"body": "Blocked on maintenance window", "status": "blocked"}, &detail, http.StatusCreated)
+	if detail.Status != store.TodoBlocked || len(detail.Notes) != 1 {
+		t.Fatalf("admin add note+status: %+v", detail)
+	}
+	h.api(http.MethodDelete, base+"/2/notes/"+detail.Notes[0].ID, nil, nil, http.StatusNoContent)
+
+	// Consumer API: list, get, update.
+	req, _ := http.NewRequest(http.MethodGet, h.http.URL+"/lanes/"+h.laneID+"/v1/todos?status=active", nil)
+	req.Header.Set("Authorization", "Bearer "+h.access)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("X-Total-Count") != "1" {
+		t.Fatalf("consumer list status=%d total=%q", resp.StatusCode, resp.Header.Get("X-Total-Count"))
+	}
+
+	updBody, _ := json.Marshal(map[string]any{"id": "2", "status": "open", "note": "Maintenance window confirmed"})
+	req2, _ := http.NewRequest(http.MethodPost, h.http.URL+"/lanes/"+h.laneID+"/v1/todos/update", bytes.NewReader(updBody))
+	req2.Header.Set("Authorization", "Bearer "+h.access)
+	req2.Header.Set("Content-Type", "application/json")
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("consumer update status=%d", resp2.StatusCode)
+	}
+
+	// Admin delete + verify audit log recorded todo actions.
+	h.api(http.MethodDelete, base+"/2", nil, nil, http.StatusNoContent)
+	h.api(http.MethodGet, base+"/2", nil, nil, http.StatusNotFound)
+
+	var audits []map[string]any
+	h.api(http.MethodGet, "/api/v1/lanes/"+h.laneID+"/audit?action=todo.delete", nil, &audits, http.StatusOK)
+	if len(audits) != 1 {
+		t.Fatalf("expected 1 todo.delete audit entry, got %d", len(audits))
+	}
+	h.api(http.MethodGet, "/api/v1/lanes/"+h.laneID+"/audit?action=todo.note", nil, &audits, http.StatusOK)
+	if len(audits) != 1 {
+		t.Fatalf("expected 1 todo.note audit entry, got %d", len(audits))
+	}
+}
