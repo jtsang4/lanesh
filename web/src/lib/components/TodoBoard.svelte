@@ -513,12 +513,13 @@
 			0 0 0 3px var(--focus-ring, transparent);
 	}
 	.qa-select {
-		max-width: 165px;
+		width: auto;
+		max-width: 170px;
 		height: 26px;
 		font-size: var(--text-xs);
 	}
 	.qa-prio {
-		width: 96px;
+		width: auto;
 		height: 26px;
 		font-size: var(--text-xs);
 	}
@@ -539,6 +540,7 @@
 		gap: 8px;
 	}
 	.filter-sel {
+		width: auto;
 		height: 28px;
 		font-size: var(--text-xs);
 	}
@@ -792,6 +794,9 @@
 		}
 		.prompt-btn {
 			opacity: 1;
+		}
+		.search-wrap {
+			flex: 1 1 100%;
 		}
 		.search {
 			width: 100%;

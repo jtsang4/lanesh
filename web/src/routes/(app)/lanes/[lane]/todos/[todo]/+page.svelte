@@ -421,8 +421,7 @@
 			</div>
 
 			{#if todo.status === 'in_progress' && todo.claimed_by_name}
-				<div class="meta-field">
-					<span class="meta-label">&nbsp;</span>
+				<div class="meta-claimed">
 					<Badge tone="accent">{t('todos.claimedBy', { who: todo.claimed_by_name })}</Badge>
 				</div>
 			{/if}
@@ -754,9 +753,15 @@
 		color: var(--fg-3);
 	}
 	.meta-sel {
+		width: auto;
 		height: 28px;
 		font-size: var(--text-xs);
-		min-width: 112px;
+		min-width: 108px;
+	}
+	.meta-claimed {
+		display: flex;
+		align-items: center;
+		height: 28px;
 	}
 	.meta-sel.st-in_progress {
 		color: var(--accent-text);
@@ -862,6 +867,10 @@
 		align-items: flex-end;
 		justify-content: space-between;
 		gap: 16px;
+		margin-bottom: 14px;
+	}
+	.sh .section-desc {
+		margin-bottom: 0;
 	}
 	.doc {
 		display: grid;
