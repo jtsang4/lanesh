@@ -16,20 +16,20 @@
 		"format": "oxfmt && oxlint --fix"
 	},
 	"devDependencies": {
-		"@fontsource-variable/geist": "^5.3.0",
-		"@fontsource-variable/geist-mono": "^5.3.0",
+		"@fontsource-variable/geist": "^5.3.1",
+		"@fontsource-variable/geist-mono": "^5.3.1",
 		"@sveltejs/adapter-static": "^4.0.1",
-		"@sveltejs/kit": "^3.4.0",
-		"@sveltejs/vite-plugin-svelte": "^7.3.1",
-		"@types/node": "^26.6.6",
-		"dompurify": "^3.4.18",
-		"marked": "^18.2.1",
-		"oxfmt": "^0.79.0",
-		"oxlint": "^1.94.0",
-		"svelte": "^5.58.0",
-		"svelte-check": "^4.7.8",
+		"@sveltejs/kit": "^3.5.2",
+		"@sveltejs/vite-plugin-svelte": "^7.3.3",
+		"@types/node": "^26.6.11",
+		"dompurify": "^3.5.1",
+		"marked": "^18.4.1",
+		"oxfmt": "^0.82.0",
+		"oxlint": "^1.97.0",
+		"svelte": "^5.60.2",
+		"svelte-check": "^4.7.9",
 		"typescript": "^6.0.3",
-		"vite": "^8.3.8"
+		"vite": "^8.4.2"
 	},
 	"engines": {
 		"node": ">=24"
