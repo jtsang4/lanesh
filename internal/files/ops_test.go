@@ -256,14 +256,14 @@ func TestListDirAndGrep(t *testing.T) {
 	if err != nil || len(grBin.Matches) != 0 {
 		t.Fatalf("single binary file should skip: %+v, %v", grBin, err)
 	}
-	// Broad include glob "*" must NOT override SkipDirs (.git, node_modules).
+	// Broad include glob "*" must NOT override skipDirs (.git, node_modules).
 	grStar, err := Grep(context.Background(), dir, protocol.FileGrepParams{Pattern: "world", IgnoreCase: true, Glob: "*"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, m := range grStar.Matches {
 		if strings.HasPrefix(m.Path, "node_modules/") || strings.HasPrefix(m.Path, ".git/") {
-			t.Fatalf("SkipDirs leaked under glob=*: %+v", m)
+			t.Fatalf("skipDirs leaked under glob=*: %+v", m)
 		}
 	}
 	// Non-UTF8 file matches are skipped (never emitted with empty line text).

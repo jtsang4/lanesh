@@ -12,8 +12,7 @@ import (
 // briefing token. Its text is the machine's briefing, so the agent learns
 // about the machine in the same round trip.
 type BriefingRequired struct {
-	Machine string
-	Text    string
+	Text string
 }
 
 func (e *BriefingRequired) Error() string { return e.Text }
@@ -108,13 +107,10 @@ func without(list []string, drop string) []string {
 
 // renderBriefing formats the reply to a call without a valid token. The first
 // lines say what happened and exactly how to retry, because models act on them.
-func renderBriefing(m Machine, d protocol.DescribeResult, token, reason, tool, param, changes string) string {
+func renderBriefing(m Machine, d protocol.DescribeResult, token, reason, tool string) string {
 	var t text
 	t.line("[lanesh] nothing was run on %q: %s.", m.Name, reason)
-	t.line("Next: repeat the same %s call with %s %q. This is the machine's full briefing; no describe_machine needed.", tool, param, token)
-	if changes != "" {
-		t.raw(changes)
-	}
+	t.line("Next: repeat the same %s call with briefing %q. This is the machine's full briefing; no describe_machine needed.", tool, token)
 	writeMachine(&t, m, d)
 	return t.String()
 }
@@ -122,10 +118,10 @@ func renderBriefing(m Machine, d protocol.DescribeResult, token, reason, tool, p
 // renderDiffBriefing formats a compact rejection when the caller holds a known
 // historical token and the specific skill it targeted has changed or been
 // removed. It omits the unchanged skill list to avoid bloating context.
-func renderDiffBriefing(m Machine, token, skill, tool, param, changes string) string {
+func renderDiffBriefing(m Machine, token, skill, tool, changes string) string {
 	var t text
 	t.line("[lanesh] nothing was run on %q: skill %q changed since your last briefing.", m.Name, skill)
-	t.line("Next: repeat the same %s call with %s %q (read the skill again if you relied on it).", tool, param, token)
+	t.line("Next: repeat the same %s call with briefing %q (read the skill again if you relied on it).", tool, token)
 	if changes != "" {
 		t.raw(changes)
 	}
@@ -134,9 +130,9 @@ func renderDiffBriefing(m Machine, token, skill, tool, param, changes string) st
 
 // renderBriefingNotice formats a non-blocking header prepended to a tool
 // result when unrelated skills changed since the caller's previous token.
-func renderBriefingNotice(m Machine, token, param, changes string) string {
+func renderBriefingNotice(m Machine, token, changes string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "[lanesh] briefing updated for %q: use %s %q on future calls.\n", m.Name, param, token)
+	fmt.Fprintf(&b, "[lanesh] briefing updated for %q: use briefing %q on future calls.\n", m.Name, token)
 	if changes != "" {
 		b.WriteString(changes)
 		if !strings.HasSuffix(changes, "\n") {

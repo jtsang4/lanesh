@@ -20,7 +20,6 @@ import (
 type consumerAuth struct {
 	laneID string
 	keyID  string
-	self   string
 }
 
 type consumerCtxKey struct{}
@@ -72,12 +71,8 @@ func (s *Server) requireAccessKey(next http.Handler) http.Handler {
 			writeError(w, http.StatusUnauthorized, "invalid access key")
 			return
 		}
-		self := strings.TrimSpace(r.Header.Get(mcp.HeaderMachine))
-		if self == "" {
-			self = strings.TrimSpace(r.URL.Query().Get("machine"))
-		}
 		ctx := context.WithValue(r.Context(), consumerCtxKey{}, consumerAuth{
-			laneID: laneID, keyID: key.ID, self: self,
+			laneID: laneID, keyID: key.ID,
 		})
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})

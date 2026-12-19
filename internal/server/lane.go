@@ -396,7 +396,7 @@ type backend struct{ s *Server }
 
 func toMCP(v MachineView) mcp.Machine {
 	return mcp.Machine{
-		ID: v.ID, Name: v.Name, OS: v.OS, Arch: v.Arch, Version: v.Version, Online: v.Online, LastSeen: v.LastSeen,
+		ID: v.ID, Name: v.Name, OS: v.OS, Arch: v.Arch, Online: v.Online, LastSeen: v.LastSeen,
 		Shell: v.Environment.DefaultShell, Policy: v.Policy, SkillCount: v.SkillCount, SkillsHash: v.SkillsHash,
 		Features: v.Features,
 	}

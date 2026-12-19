@@ -70,8 +70,3 @@ func DisplayPrefix(token string) string {
 	}
 	return ""
 }
-
-// HasPrefix reports whether token carries the given kind prefix.
-func HasPrefix(token, prefix string) bool {
-	return strings.HasPrefix(token, prefix)
-}

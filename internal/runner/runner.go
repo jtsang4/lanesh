@@ -43,7 +43,6 @@ const (
 var (
 	ErrNotFound    = errors.New("job not found")
 	ErrUnsupported = errors.New("pty is not supported yet")
-	ErrNotRunning  = errors.New("job is not running")
 	ErrTooMany     = fmt.Errorf("too many running jobs (limit %d); stop some with job_kill first", MaxRunning)
 )
 

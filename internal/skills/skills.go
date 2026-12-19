@@ -30,9 +30,6 @@ const (
 	maxTreeEntries = 500
 )
 
-// skipDirs are never descended into when hashing or listing a skill.
-var skipDirs = map[string]bool{".git": true, "node_modules": true, "__pycache__": true, ".venv": true}
-
 // Source is a directory containing skills, in priority order.
 type Source struct {
 	Name string
@@ -195,27 +192,27 @@ func lenientMeta(fm string) meta {
 // hashDir hashes relative paths and contents of the files in dir.
 func hashDir(dir string) string {
 	type file struct{ rel, sum string }
-	var files []file
+	var items []file
 	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
 		if d.IsDir() {
-			if p != dir && skipDirs[d.Name()] {
+			if p != dir && files.IsSkipDir(d.Name()) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if len(files) >= maxHashFiles {
+		if len(items) >= maxHashFiles {
 			return filepath.SkipAll
 		}
 		rel, _ := filepath.Rel(dir, p)
-		files = append(files, file{rel: filepath.ToSlash(rel), sum: hashFile(p)})
+		items = append(items, file{rel: filepath.ToSlash(rel), sum: hashFile(p)})
 		return nil
 	})
-	sort.Slice(files, func(i, j int) bool { return files[i].rel < files[j].rel })
+	sort.Slice(items, func(i, j int) bool { return items[i].rel < items[j].rel })
 	h := sha256.New()
-	for _, f := range files {
+	for _, f := range items {
 		fmt.Fprintf(h, "%s\x00%s\n", f.rel, f.sum)
 	}
 	return hex.EncodeToString(h.Sum(nil))
@@ -341,7 +338,7 @@ func TreeUnder(dir, sub string) (entries []protocol.FileEntry, truncated bool) {
 		e := protocol.FileEntry{Path: filepath.ToSlash(rel), Dir: d.IsDir()}
 		if d.IsDir() {
 			entries = append(entries, e)
-			if skipDirs[d.Name()] {
+			if files.IsSkipDir(d.Name()) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -353,10 +350,4 @@ func TreeUnder(dir, sub string) (entries []protocol.FileEntry, truncated bool) {
 		return nil
 	})
 	return entries, truncated
-}
-
-// Tree lists every file under dir (see TreeUnder).
-func Tree(dir string) []protocol.FileEntry {
-	entries, _ := TreeUnder(dir, "")
-	return entries
 }

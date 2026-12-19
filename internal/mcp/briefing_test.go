@@ -75,7 +75,7 @@ func TestRenderBriefing(t *testing.T) {
 			Shadowed: []protocol.ShadowedSkill{{Name: "pdf", Source: "claude"}},
 		},
 	}
-	text := renderBriefing(Machine{Name: "mac"}, d, "mac:abcdefgh", "no briefing token was given", "exec", "briefing", "")
+	text := renderBriefing(Machine{Name: "mac"}, d, "mac:abcdefgh", "no briefing token was given", "exec")
 	if strings.Contains(text, "Changes since") {
 		t.Fatalf("a briefing without changes must not mention them:\n%s", text)
 	}
@@ -89,7 +89,7 @@ func TestRenderBriefing(t *testing.T) {
 		t.Fatalf("briefing must end with the end marker:\n%s", text)
 	}
 
-	diffText := renderDiffBriefing(Machine{Name: "mac"}, "mac:newtoken", "deploy", "read_skill", "briefing", "Changes since your last briefing:\n~ deploy (updated)")
+	diffText := renderDiffBriefing(Machine{Name: "mac"}, "mac:newtoken", "deploy", "read_skill", "Changes since your last briefing:\n~ deploy (updated)")
 	for _, want := range []string{`[lanesh] nothing was run on "mac": skill "deploy" changed`, `repeat the same read_skill call with briefing "mac:newtoken"`, "~ deploy (updated)", EndMarker} {
 		if !strings.Contains(diffText, want) {
 			t.Errorf("diff briefing missing %q in:\n%s", want, diffText)
@@ -99,7 +99,7 @@ func TestRenderBriefing(t *testing.T) {
 		t.Fatalf("diff briefing must not dump full skill list:\n%s", diffText)
 	}
 
-	notice := renderBriefingNotice(Machine{Name: "mac"}, "mac:newtoken", "briefing", "Changes since your last briefing:\n+ fresh (new)")
+	notice := renderBriefingNotice(Machine{Name: "mac"}, "mac:newtoken", "Changes since your last briefing:\n+ fresh (new)")
 	for _, want := range []string{`[lanesh] briefing updated for "mac": use briefing "mac:newtoken"`, "+ fresh (new)"} {
 		if !strings.Contains(notice, want) {
 			t.Errorf("notice missing %q in:\n%s", want, notice)

@@ -27,7 +27,6 @@ type Machine struct {
 	Name       string
 	OS         string
 	Arch       string
-	Version    string
 	Online     bool
 	LastSeen   time.Time
 	Shell      string
@@ -226,9 +225,8 @@ func lastSeen(m Machine) string {
 //   - otherwise the call proceeds and returns a short notice carrying the new
 //     token and diff so unrelated background skill updates do not interrupt work.
 //
-// tool and param name the call and its token parameter, so that replies state
-// exactly which token to pass next.
-func (t *Tools) briefed(ctx context.Context, c caller, tool, param, ref, token, affectedSkill string) (Machine, string, error) {
+// tool names the call, so that replies state exactly which token to pass next.
+func (t *Tools) briefed(ctx context.Context, c caller, tool, ref, token, affectedSkill string) (Machine, string, error) {
 	m, err := t.online(ctx, c, ref)
 	if err != nil {
 		return Machine{}, "", err
@@ -261,17 +259,15 @@ func (t *Tools) briefed(ctx context.Context, c caller, tool, param, ref, token, 
 				}
 				if skillAffected(ch, old, d.Skills, affectedSkill) {
 					return Machine{}, "", &BriefingRequired{
-						Machine: m.Name,
-						Text:    renderDiffBriefing(m, newToken, affectedSkill, tool, param, changes),
+						Text: renderDiffBriefing(m, newToken, affectedSkill, tool, changes),
 					}
 				}
-				return m, renderBriefingNotice(m, newToken, param, changes), nil
+				return m, renderBriefingNotice(m, newToken, changes), nil
 			}
 		}
 	}
 	return Machine{}, "", &BriefingRequired{
-		Machine: m.Name,
-		Text:    renderBriefing(m, d, newToken, reason, tool, param, ""),
+		Text: renderBriefing(m, d, newToken, reason, tool),
 	}
 }
 

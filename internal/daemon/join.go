@@ -27,17 +27,14 @@ type JoinOptions struct {
 
 // JoinResult is returned after joining.
 type JoinResult struct {
-	Lane          LaneConfig
-	Policy        protocol.Policy
-	ServerVersion string
+	Lane   LaneConfig
+	Policy protocol.Policy
 }
 
 type joinResponse struct {
-	LaneID        string `json:"lane_id"`
-	LaneName      string `json:"lane_name"`
-	MachineName   string `json:"machine_name"`
-	Credential    string `json:"credential"`
-	ServerVersion string `json:"server_version"`
+	LaneName    string `json:"lane_name"`
+	MachineName string `json:"machine_name"`
+	Credential  string `json:"credential"`
 }
 
 // Join registers this machine with a lane and saves the configuration and credential.
@@ -118,7 +115,7 @@ func Join(ctx context.Context, p Paths, o JoinOptions) (JoinResult, error) {
 	if err := SaveConfig(p, cfg); err != nil {
 		return JoinResult{}, err
 	}
-	return JoinResult{Lane: lane, Policy: policy, ServerVersion: jr.ServerVersion}, nil
+	return JoinResult{Lane: lane, Policy: policy}, nil
 }
 
 // Leave removes a lane from the local configuration and asks the server to

@@ -63,11 +63,6 @@ func ValidTodoStatus(s string) bool {
 	}
 }
 
-// IsActiveTodoStatus reports whether s is an unfinished status.
-func IsActiveTodoStatus(s string) bool {
-	return s == TodoOpen || s == TodoInProgress || s == TodoBlocked
-}
-
 // ValidTodoPriority reports whether p is a valid priority level.
 func ValidTodoPriority(p string) bool {
 	switch p {
@@ -360,12 +355,6 @@ func (s *Store) GetTodo(ctx context.Context, laneID, ref string) (Todo, error) {
 	return getTodo(ctx, s.db, laneID, ref)
 }
 
-// CreateTodo creates a numbered todo at revision 1 and saves its initial snapshot.
-func (s *Store) CreateTodo(ctx context.Context, laneID string, td Todo, actor string) (Todo, error) {
-	created, _, err := s.CreateTodoWithNote(ctx, laneID, td, actor, "")
-	return created, err
-}
-
 // CreateTodoWithNote creates a numbered todo at revision 1 and, when noteBody
 // is non-empty, appends the initial note in the same transaction so note
 // validation errors never leave an orphan todo behind.
@@ -646,18 +635,6 @@ func (s *Store) TodoRevisions(ctx context.Context, todoID string) ([]TodoRevisio
 		out = append(out, r)
 	}
 	return out, rows.Err()
-}
-
-// AddTodoNote appends a progress note to a todo without bumping its revision.
-func (s *Store) AddTodoNote(ctx context.Context, laneID, ref, body, actor string) (Todo, TodoNote, error) {
-	td, note, err := s.UpdateTodo(ctx, laneID, ref, 0, actor, body, nil)
-	if err != nil {
-		return Todo{}, TodoNote{}, err
-	}
-	if note == nil {
-		return Todo{}, TodoNote{}, errors.New("note body is empty")
-	}
-	return td, *note, nil
 }
 
 // ListTodoNotes returns a todo's notes in chronological order (oldest first).

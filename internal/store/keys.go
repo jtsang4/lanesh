@@ -65,12 +65,6 @@ func scanKey(row interface{ Scan(...any) error }) (Key, error) {
 	return k, nil
 }
 
-// ListKeys returns all of a lane's keys, newest first.
-func (s *Store) ListKeys(ctx context.Context, laneID string) ([]Key, error) {
-	keys, _, err := s.QueryKeys(ctx, KeyFilter{LaneID: laneID})
-	return keys, err
-}
-
 // Key states for KeyFilter.Status.
 const (
 	KeyActive   = "active"   // neither revoked nor expired

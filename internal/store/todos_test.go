@@ -32,6 +32,11 @@ func TestChecklistProgress(t *testing.T) {
 	}
 }
 
+func createTodo(ctx context.Context, s *Store, laneID string, td Todo, actor string) (Todo, error) {
+	created, _, err := s.CreateTodoWithNote(ctx, laneID, td, actor, "")
+	return created, err
+}
+
 func TestTodos(t *testing.T) {
 	ctx := context.Background()
 	s := newStore(t)
@@ -50,7 +55,7 @@ func TestTodos(t *testing.T) {
 	}
 
 	// Create numbered todos (with and without project).
-	t1, err := s.CreateTodo(ctx, l.ID, Todo{
+	t1, err := createTodo(ctx, s, l.ID, Todo{
 		ProjectID: p1.ID,
 		Title:     "  Add SSE reconnect  ",
 		Body:      "- [ ] Wire backoff\n- [x] Add tests",
@@ -67,7 +72,7 @@ func TestTodos(t *testing.T) {
 	}
 
 	now = now.Add(time.Minute)
-	t2, err := s.CreateTodo(ctx, l.ID, Todo{
+	t2, err := createTodo(ctx, s, l.ID, Todo{
 		Title:  "Upgrade CUDA on build-box",
 		Status: TodoInProgress,
 		Tags:   []string{"ops"},
@@ -80,7 +85,7 @@ func TestTodos(t *testing.T) {
 	}
 
 	// Lane isolation: another lane starts its own numbering at #1.
-	otherTodo, err := s.CreateTodo(ctx, other.ID, Todo{Title: "Other lane task"}, "admin")
+	otherTodo, err := createTodo(ctx, s, other.ID, Todo{Title: "Other lane task"}, "admin")
 	if err != nil || otherTodo.Number != 1 {
 		t.Fatalf("other lane numbering: %+v %v", otherTodo, err)
 	}
@@ -100,7 +105,7 @@ func TestTodos(t *testing.T) {
 		{Title: "ok", Tags: []string{strings.Repeat("t", MaxTodoTagLen+1)}},
 		{Title: "ok", Tags: []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"}},
 	} {
-		if _, err := s.CreateTodo(ctx, l.ID, bad, "admin"); err == nil {
+		if _, err := createTodo(ctx, s, l.ID, bad, "admin"); err == nil {
 			t.Errorf("accepted invalid todo %+v", bad)
 		}
 	}
@@ -133,8 +138,8 @@ func TestTodos(t *testing.T) {
 
 	// Note-only update does NOT bump revision, so base=2 still succeeds afterward.
 	now = now.Add(time.Minute)
-	t1n, note2, err := s.AddTodoNote(ctx, l.ID, "1", "Halfway done", "key_codex")
-	if err != nil || t1n.Revision != 2 || t1n.NoteCount != 2 || note2.Body != "Halfway done" {
+	t1n, note2, err := s.UpdateTodo(ctx, l.ID, "1", 0, "key_codex", "Halfway done", nil)
+	if err != nil || note2 == nil || t1n.Revision != 2 || t1n.NoteCount != 2 || note2.Body != "Halfway done" {
 		t.Fatalf("note-only update: %+v note=%+v err=%v", t1n, note2, err)
 	}
 
@@ -189,7 +194,7 @@ func TestTodos(t *testing.T) {
 	}
 
 	// Filtering & ActiveTodoCounts.
-	t3, err := s.CreateTodo(ctx, l.ID, Todo{
+	t3, err := createTodo(ctx, s, l.ID, Todo{
 		ProjectID: p2.ID,
 		Title:     "Benchmark FP8 KV cache",
 		Status:    TodoBlocked,
@@ -236,7 +241,7 @@ func TestTodos(t *testing.T) {
 	if err := s.DeleteTodo(ctx, l.ID, t3.ID); err != nil {
 		t.Fatal(err)
 	}
-	t4, err := s.CreateTodo(ctx, l.ID, Todo{Title: "Number never reused"}, "admin")
+	t4, err := createTodo(ctx, s, l.ID, Todo{Title: "Number never reused"}, "admin")
 	if err != nil || t4.Number != 4 {
 		t.Fatalf("expected #4 after deleting #3, got %+v %v", t4, err)
 	}

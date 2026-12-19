@@ -105,11 +105,10 @@ func (c adminClient) do(ctx context.Context, method, path string, body, out any)
 }
 
 type apiLane struct {
-	ID           string    `json:"id"`
-	Name         string    `json:"name"`
-	CreatedAt    time.Time `json:"created_at"`
-	MachineCount int       `json:"machine_count"`
-	OnlineCount  int       `json:"online_count"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	MachineCount int    `json:"machine_count"`
+	OnlineCount  int    `json:"online_count"`
 }
 
 func (c adminClient) resolveLane(ctx context.Context, ref string) (apiLane, error) {
@@ -285,7 +284,6 @@ type apiKey struct {
 	Name       string     `json:"name"`
 	Prefix     string     `json:"prefix"`
 	ExpiresAt  *time.Time `json:"expires_at"`
-	CreatedAt  time.Time  `json:"created_at"`
 	LastUsedAt *time.Time `json:"last_used_at"`
 	RevokedAt  *time.Time `json:"revoked_at"`
 }
@@ -347,7 +345,6 @@ func newKeyCmd() *cobra.Command {
 				name = kind
 			}
 			var res struct {
-				Key   apiKey `json:"key"`
 				Token string `json:"token"`
 			}
 			if err := c.do(cmd.Context(), http.MethodPost, "/lanes/"+l.ID+"/keys", map[string]any{"kind": kind, "name": name, "expires_in_days": days}, &res); err != nil {

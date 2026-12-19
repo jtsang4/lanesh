@@ -32,13 +32,18 @@ const (
 	maxGrepLineRunes   = 240
 )
 
-// SkipDirs are noise directories skipped during directory listing and search
+// skipDirs are noise directories skipped during directory listing and search
 // (unless explicitly targeted as the root).
-var SkipDirs = map[string]bool{
+var skipDirs = map[string]bool{
 	".git":         true,
 	"node_modules": true,
 	"__pycache__":  true,
 	".venv":        true,
+}
+
+// IsSkipDir reports whether name is a noise directory skipped during walks.
+func IsSkipDir(name string) bool {
+	return skipDirs[name]
 }
 
 // ListDir walks dir up to maxDepth levels and returns entries relative to dir,
@@ -96,7 +101,7 @@ func ListDir(dir string, maxDepth int, includeHidden bool) (protocol.FileListRes
 		entry := protocol.FileEntry{Path: relSlash, Dir: d.IsDir()}
 		if d.IsDir() {
 			res.Entries = append(res.Entries, entry)
-			if SkipDirs[name] || depth >= maxDepth {
+			if skipDirs[name] || depth >= maxDepth {
 				return filepath.SkipDir
 			}
 			return nil
@@ -248,12 +253,12 @@ func grepRipgrep(ctx context.Context, rgPath, target string, p protocol.FileGrep
 		args = append(args, "-s")
 	}
 	// Ripgrep evaluates --glob in order (last match wins), so positive includes
-	// must precede SkipDirs and explicit excludes.
+	// must precede skipDirs and explicit excludes.
 	for _, inc := range globs.includes {
 		args = append(args, "--glob", inc)
 	}
-	skipList := make([]string, 0, len(SkipDirs))
-	for dir := range SkipDirs {
+	skipList := make([]string, 0, len(skipDirs))
+	for dir := range skipDirs {
 		skipList = append(skipList, dir)
 	}
 	sort.Strings(skipList)
@@ -448,7 +453,7 @@ func grepGo(ctx context.Context, target string, info fs.FileInfo, re *regexp.Reg
 		}
 		relSlash := filepath.ToSlash(rel)
 		if d.IsDir() {
-			if path != root && (SkipDirs[d.Name()] || !globs.MatchDir(relSlash)) {
+			if path != root && (skipDirs[d.Name()] || !globs.MatchDir(relSlash)) {
 				return filepath.SkipDir
 			}
 			return nil

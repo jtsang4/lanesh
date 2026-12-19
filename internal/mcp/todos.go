@@ -17,7 +17,6 @@ import (
 type Todos interface {
 	ListTodos(ctx context.Context, f store.TodoFilter) ([]store.Todo, int, error)
 	GetTodo(ctx context.Context, laneID, ref string) (store.Todo, error)
-	CreateTodo(ctx context.Context, laneID string, td store.Todo, actor string) (store.Todo, error)
 	CreateTodoWithNote(ctx context.Context, laneID string, td store.Todo, actor, noteBody string) (store.Todo, *store.TodoNote, error)
 	UpdateTodo(ctx context.Context, laneID, ref string, base int, actor, noteBody string, change func(*store.Todo) error) (store.Todo, *store.TodoNote, error)
 	ListTodoNotes(ctx context.Context, todoID string) ([]store.TodoNote, error)

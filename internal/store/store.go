@@ -191,20 +191,11 @@ func Open(ctx context.Context, dataDir string) (*Store, error) {
 	}
 	dsn := "file:" + filepath.Join(dataDir, "lanesh.db") +
 		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)"
-	return open(ctx, dsn)
-}
-
-// OpenMemory opens an in-memory database, for tests.
-func OpenMemory(ctx context.Context) (*Store, error) {
-	return open(ctx, "file::memory:?_pragma=foreign_keys(1)")
-}
-
-func open(ctx context.Context, dsn string) (*Store, error) {
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
-	// A single connection serializes writes and keeps in-memory databases shared.
+	// A single connection serializes writes.
 	db.SetMaxOpenConns(1)
 	s := &Store{db: db, now: time.Now}
 	if err := s.migrate(ctx); err != nil {

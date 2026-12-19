@@ -25,10 +25,6 @@ func (b backend) GetTodo(ctx context.Context, laneID, ref string) (store.Todo, e
 	return b.s.store.GetTodo(ctx, laneID, ref)
 }
 
-func (b backend) CreateTodo(ctx context.Context, laneID string, td store.Todo, actor string) (store.Todo, error) {
-	return b.s.store.CreateTodo(ctx, laneID, td, actor)
-}
-
 func (b backend) CreateTodoWithNote(ctx context.Context, laneID string, td store.Todo, actor, noteBody string) (store.Todo, *store.TodoNote, error) {
 	return b.s.store.CreateTodoWithNote(ctx, laneID, td, actor, noteBody)
 }

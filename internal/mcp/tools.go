@@ -206,7 +206,7 @@ type ReadSkillInput struct {
 const maxPaths = 20
 
 func (t *Tools) readSkill(ctx context.Context, c caller, in ReadSkillInput) (*text, error) {
-	m, notice, err := t.briefed(ctx, c, "read_skill", "briefing", inferMachine(in.Machine, in.Briefing), in.Briefing, in.Skill)
+	m, notice, err := t.briefed(ctx, c, "read_skill", inferMachine(in.Machine, in.Briefing), in.Briefing, in.Skill)
 	if err != nil {
 		return nil, err
 	}
@@ -376,7 +376,7 @@ type ExecInput struct {
 }
 
 func (t *Tools) exec(ctx context.Context, c caller, in ExecInput) (*text, error) {
-	m, notice, err := t.briefed(ctx, c, "exec", "briefing", inferMachine(in.Machine, in.Briefing), in.Briefing, in.Skill)
+	m, notice, err := t.briefed(ctx, c, "exec", inferMachine(in.Machine, in.Briefing), in.Briefing, in.Skill)
 	if err != nil {
 		return nil, err
 	}
@@ -884,7 +884,7 @@ func (t *Tools) grep(ctx context.Context, c caller, in GrepInput) (*text, error)
 		err    error
 	)
 	if skill != "" {
-		m, notice, err = t.briefed(ctx, c, "grep", "briefing", machineRef, in.Briefing, skill)
+		m, notice, err = t.briefed(ctx, c, "grep", machineRef, in.Briefing, skill)
 	} else {
 		m, err = t.online(ctx, c, machineRef)
 	}
@@ -895,12 +895,10 @@ func (t *Tools) grep(ctx context.Context, c caller, in GrepInput) (*text, error)
 		return nil, errors.New(olderDaemonMsg)
 	}
 	var (
-		header        string
-		matches       []protocol.GrepMatch
-		filesMatched  int
-		filesSearched int
-		truncated     bool
-		skipped       []string
+		header    string
+		matches   []protocol.GrepMatch
+		truncated bool
+		skipped   []string
 	)
 	if skill != "" {
 		if err := requirePolicy(m, false); err != nil {
@@ -916,7 +914,7 @@ func (t *Tools) grep(ctx context.Context, c caller, in GrepInput) (*text, error)
 		}
 		header = fmt.Sprintf("[lanesh] %q in skill %q on %q: %s in %d of %s", in.Pattern, res.Skill, m.Name,
 			plural(len(res.Matches), "match", "matches"), res.FilesMatched, plural(res.FilesSearched, "file", "files"))
-		matches, filesMatched, filesSearched, truncated, skipped = res.Matches, res.FilesMatched, res.FilesSearched, res.Truncated, res.Skipped
+		matches, truncated, skipped = res.Matches, res.Truncated, res.Skipped
 	} else {
 		if err := requirePolicy(m, true); err != nil {
 			return nil, err
@@ -932,9 +930,8 @@ func (t *Tools) grep(ctx context.Context, c caller, in GrepInput) (*text, error)
 		}
 		header = fmt.Sprintf("[lanesh] %q in %s on %q: %s in %d of %s", in.Pattern, res.Path, m.Name,
 			plural(len(res.Matches), "match", "matches"), res.FilesMatched, plural(res.FilesSearched, "file", "files"))
-		matches, filesMatched, filesSearched, truncated, skipped = res.Matches, res.FilesMatched, res.FilesSearched, res.Truncated, res.Skipped
+		matches, truncated, skipped = res.Matches, res.Truncated, res.Skipped
 	}
-	_, _ = filesMatched, filesSearched
 
 	var out text
 	if notice != "" {

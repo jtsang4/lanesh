@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -146,11 +147,13 @@ func managedVersion(p daemon.Paths) string {
 	if _, err := os.Stat(p.Binary()); err != nil {
 		return ""
 	}
-	out, err := runQuiet(p.Binary(), "version", "--short")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, p.Binary(), "version", "--short").Output() //nolint:gosec // Runs our own binary.
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(out)
+	return strings.TrimSpace(string(out))
 }
 
 func installService(cmd *cobra.Command, p daemon.Paths) error {
@@ -534,10 +537,6 @@ func liveState(p daemon.Paths) (daemon.State, bool) {
 		return st, false
 	}
 	return st, processAlive(st.PID) && time.Since(st.UpdatedAt) < time.Minute
-}
-
-func runQuiet(name string, args ...string) (string, error) {
-	return runCmd(name, args...)
 }
 
 func absPath(p string) string {

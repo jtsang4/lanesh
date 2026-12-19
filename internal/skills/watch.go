@@ -3,7 +3,6 @@ package skills
 import (
 	"context"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"time"
 
@@ -69,14 +68,4 @@ func Watch(ctx context.Context, sources []Source, current protocol.SkillIndex, i
 			rescan()
 		}
 	}
-}
-
-// Exists reports whether any source directory exists.
-func Exists(sources []Source) bool {
-	for _, s := range sources {
-		if _, err := os.Stat(s.Dir); err == nil {
-			return true
-		}
-	}
-	return false
 }

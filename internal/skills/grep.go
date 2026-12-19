@@ -76,7 +76,7 @@ func Grep(idx protocol.SkillIndex, p protocol.SkillGrepParams) (protocol.SkillGr
 		rel, _ := filepath.Rel(root, path)
 		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
-			if path != start && (skipDirs[d.Name()] || !globs.MatchDir(rel)) {
+			if path != start && (files.IsSkipDir(d.Name()) || !globs.MatchDir(rel)) {
 				return filepath.SkipDir
 			}
 			return nil

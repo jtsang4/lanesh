@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,7 +34,7 @@ func TestLanesAndKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !auth.HasPrefix(token, auth.PrefixAccess) || k.Prefix != token[:8] {
+	if !strings.HasPrefix(token, auth.PrefixAccess) || k.Prefix != token[:8] {
 		t.Fatalf("token %q key %+v", token, k)
 	}
 	if _, err := s.ValidateKey(ctx, l.ID, KindAccess, token); err != nil {
@@ -58,14 +59,14 @@ func TestLanesAndKeys(t *testing.T) {
 		t.Fatal("expired key must not validate")
 	}
 
-	keys, _ := s.ListKeys(ctx, l.ID)
+	keys, _, _ := s.QueryKeys(ctx, KeyFilter{LaneID: l.ID})
 	if len(keys) != 2 {
 		t.Fatalf("keys = %+v", keys)
 	}
 	if err := s.DeleteLane(ctx, l.ID); err != nil {
 		t.Fatal(err)
 	}
-	if keys, _ := s.ListKeys(ctx, l.ID); len(keys) != 0 {
+	if keys, _, _ := s.QueryKeys(ctx, KeyFilter{LaneID: l.ID}); len(keys) != 0 {
 		t.Fatal("keys must cascade")
 	}
 }
