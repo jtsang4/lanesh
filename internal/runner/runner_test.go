@@ -169,19 +169,87 @@ func TestRingAndInlineTruncation(t *testing.T) {
 
 	big := newRing(1 << 20)
 	_, _ = big.Write([]byte(strings.Repeat("a", 500) + strings.Repeat("b", 500)))
-	text, total, truncated := inline(big, "stdout", 100)
+	text, total, truncated := inline(big, "job_test1", "stdout", 100)
 	if !truncated || total != 1000 || !strings.HasPrefix(text, strings.Repeat("a", 50)) ||
-		!strings.HasSuffix(text, strings.Repeat("b", 50)) || !strings.Contains(text, "900 bytes omitted here; read them with job_read stream=stdout offset=50") {
+		!strings.HasSuffix(text, strings.Repeat("b", 50)) ||
+		!strings.Contains(text, `900 bytes omitted (bytes 50-950; tail 950-1000 shown below); read with job_read job_id="job_test1" stream=stdout offset=50 limit=900`) {
 		t.Fatalf("inline = %q", text)
+	}
+
+	// Small overruns below minInlineOmitBytes are returned in full rather than
+	// replaced by an omission banner larger than the omitted bytes.
+	near := newRing(1 << 20)
+	_, _ = near.Write([]byte(strings.Repeat("z", 8100)))
+	text, total, truncated = inline(near, "job_near", "stdout", 8000)
+	if truncated || total != 8100 || len(text) != 8100 {
+		t.Fatalf("small overrun should not truncate: trunc=%v total=%d len=%d", truncated, total, len(text))
+	}
+
+	// Multi-line output aligns head/tail cuts to newline boundaries.
+	ml := newRing(1 << 20)
+	var lines []string
+	for i := range 100 {
+		lines = append(lines, "line-"+strings.Repeat("x", 20)+string(rune('0'+i%10)))
+	}
+	_, _ = ml.Write([]byte(strings.Join(lines, "\n") + "\n"))
+	text, _, truncated = inline(ml, "job_ml", "stdout", 400)
+	if !truncated {
+		t.Fatalf("expected multi-line truncation")
+	}
+	parts := strings.SplitN(text, "\n[lanesh] ", 2)
+	if len(parts) != 2 {
+		t.Fatalf("expected clean newline before omission marker: %q", text)
+	}
+	for _, l := range strings.Split(parts[0], "\n") {
+		if !strings.HasPrefix(l, "line-") || len(l) != 26 {
+			t.Fatalf("head line was sliced mid-line: %q", l)
+		}
+	}
+	afterMarker := strings.SplitN(parts[1], "\n", 2)[1]
+	for _, l := range strings.Split(strings.TrimSuffix(afterMarker, "\n"), "\n") {
+		if !strings.HasPrefix(l, "line-") || len(l) != 26 {
+			t.Fatalf("tail line was sliced mid-line: %q", l)
+		}
 	}
 
 	// Bytes dropped from the buffer are reported, and not counted as omitted.
 	small := newRing(200)
 	_, _ = small.Write([]byte(strings.Repeat("x", 300) + strings.Repeat("y", 200)))
-	text, _, _ = inline(small, "stderr", 100)
+	text, _, _ = inline(small, "job_small", "stderr", 100)
 	if !strings.HasPrefix(text, "[lanesh] 300 earlier bytes were dropped from the job's buffer\n") ||
-		!strings.Contains(text, "100 bytes omitted here; read them with job_read stream=stderr offset=350") {
+		!strings.Contains(text, `100 bytes omitted (bytes 350-450; tail 450-500 shown below); read with job_read job_id="job_small" stream=stderr offset=350 limit=100`) {
 		t.Fatalf("inline with dropped bytes = %q", text)
+	}
+}
+
+func TestJobReadNegativeOffsetTail(t *testing.T) {
+	m := NewManager(Options{})
+	cmd := "printf '0123456789abcdef中文尾部\\n'; printf 'err-head-err-tail\\n' >&2"
+	if runtime.GOOS == "windows" {
+		cmd = "[Console]::Write('0123456789abcdef中文尾部' + \"`n\"); [Console]::Error.Write('err-head-err-tail' + \"`n\")"
+	}
+	st, err := m.Start(context.Background(), protocol.ExecParams{Command: cmd, TimeoutMS: 10_000}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := m.Read(context.Background(), protocol.JobReadParams{
+		JobID: st.JobID, Stream: "stdout", Offset: -10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.EOF || !strings.HasSuffix(r.Data, "尾部\n") {
+		t.Fatalf("tail stdout = %+v", r)
+	}
+	// Negative offset larger than total reads from start cleanly.
+	rAll, err := m.Read(context.Background(), protocol.JobReadParams{
+		JobID: st.JobID, Stream: "both", Offset: -9999, StderrOffset: -9,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(rAll.Data, "0123456789") || !strings.Contains(rAll.StderrData, "err-tail") || strings.Contains(rAll.StderrData, "err-head") {
+		t.Fatalf("tail both = %+v", rAll)
 	}
 }
 
@@ -280,12 +348,12 @@ func TestSplitStreamBudgetAndCJKTokenCap(t *testing.T) {
 	if ob != 3_250 || eb != 3_250 {
 		t.Fatalf("balanced: %d %d", ob, eb)
 	}
-	// Dense CJK text under 6,500 bytes (2,100 CJK chars = 6,300 B = 2,100 tokens)
-	// gets trimmed to stay within the token budget.
+	// Dense CJK text under 8,000 bytes (2,600 CJK chars = 7,800 B = 2,600 tokens)
+	// gets trimmed to stay within the token budget (2,400 tokens for 8,000 B).
 	cjk := newRing(1 << 20)
-	_, _ = cjk.Write([]byte(strings.Repeat("汉", 2100)))
-	out, _, trunc := inline(cjk, "stdout", DefaultMaxOutput)
-	if !trunc || !strings.Contains(out, "omitted here") {
+	_, _ = cjk.Write([]byte(strings.Repeat("汉", 2600)))
+	out, _, trunc := inline(cjk, "job_cjk", "stdout", DefaultMaxOutput)
+	if !trunc || !strings.Contains(out, "bytes omitted") {
 		t.Fatalf("expected CJK token cap truncation, got len=%d trunc=%v", len(out), trunc)
 	}
 }

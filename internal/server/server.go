@@ -54,6 +54,7 @@ type Server struct {
 	limiter   *limiter
 	mcp       http.Handler
 	lanes     laneServers
+	jobs      *jobRouter
 }
 
 // New opens the store and prepares the server. It returns the generated
@@ -101,6 +102,7 @@ func newWithStore(ctx context.Context, cfg Config, st *store.Store) (*Server, st
 		cfg: cfg, store: st, hub: NewHub(), briefings: auth.NewBriefings(secret),
 		transfers: newTransfers(cfg.TransferMaxBytes, cfg.TransferPartBytes), started: time.Now(), limiter: newLimiter(10, time.Minute),
 		lanes: laneServers{servers: map[string]laneServer{}},
+		jobs:  newJobRouter(),
 	}
 	generated, err := s.initAdminToken(ctx)
 	if err != nil {

@@ -253,6 +253,7 @@ func (s *Server) onEvent(c *Conn, m protocol.Message) {
 	case protocol.EventJobExited:
 		var e protocol.JobExitedEvent
 		if json.Unmarshal(m.Payload, &e) == nil {
+			s.jobs.remember(c.LaneID, e.JobID, c.MachineID)
 			code := -1
 			if e.ExitCode != nil {
 				code = *e.ExitCode

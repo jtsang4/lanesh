@@ -97,7 +97,139 @@ func (s *Server) call(ctx context.Context, laneID, machineID, method string, par
 	if c == nil {
 		return ErrOffline
 	}
-	return c.Call(ctx, method, params, out)
+	err := c.Call(ctx, method, params, out)
+	if err == nil && method == protocol.MethodExecStart {
+		if st, ok := out.(*protocol.JobStatus); ok && st.JobID != "" {
+			s.jobs.remember(laneID, st.JobID, machineID)
+		}
+	}
+	return err
+}
+
+type jobRouteKey struct {
+	laneID string
+	jobID  string
+}
+
+type jobRouteEntry struct {
+	machineID string
+	seen      time.Time
+}
+
+const (
+	jobRouteTTL        = 2 * time.Hour
+	jobRouteMaxEntries = 4096
+)
+
+// jobRouter caches which machine owns a recently seen job_id so job_read and
+// job_kill do not require the caller to repeat machine.
+type jobRouter struct {
+	mu      sync.Mutex
+	entries map[jobRouteKey]jobRouteEntry
+}
+
+func newJobRouter() *jobRouter {
+	return &jobRouter{entries: map[jobRouteKey]jobRouteEntry{}}
+}
+
+func (r *jobRouter) remember(laneID, jobID, machineID string) {
+	if laneID == "" || jobID == "" || machineID == "" {
+		return
+	}
+	now := time.Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.entries) >= jobRouteMaxEntries {
+		cutoff := now.Add(-jobRouteTTL)
+		for k, v := range r.entries {
+			if v.seen.Before(cutoff) {
+				delete(r.entries, k)
+			}
+		}
+		if len(r.entries) >= jobRouteMaxEntries {
+			// Evict oldest entry when all entries are fresh.
+			var oldestKey jobRouteKey
+			var oldestTime time.Time
+			for k, v := range r.entries {
+				if oldestTime.IsZero() || v.seen.Before(oldestTime) {
+					oldestKey, oldestTime = k, v.seen
+				}
+			}
+			delete(r.entries, oldestKey)
+		}
+	}
+	r.entries[jobRouteKey{laneID: laneID, jobID: jobID}] = jobRouteEntry{machineID: machineID, seen: now}
+}
+
+func (r *jobRouter) lookup(laneID, jobID string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e, ok := r.entries[jobRouteKey{laneID: laneID, jobID: jobID}]
+	if !ok {
+		return ""
+	}
+	if time.Since(e.seen) > jobRouteTTL {
+		delete(r.entries, jobRouteKey{laneID: laneID, jobID: jobID})
+		return ""
+	}
+	return e.machineID
+}
+
+// resolveJobMachine finds the online machine owning jobID in laneID, first
+// checking the in-memory route cache and falling back to querying online
+// machines (e.g. after a server restart while daemons kept their jobs).
+func (s *Server) resolveJobMachine(ctx context.Context, laneID, jobID string) (MachineView, error) {
+	if machineID := s.jobs.lookup(laneID, jobID); machineID != "" {
+		m, err := s.resolveMachine(ctx, laneID, machineID)
+		if err == nil {
+			if !m.Online {
+				return MachineView{}, fmt.Errorf("machine %q is offline (last seen %s)", m.Name, m.LastSeen.UTC().Format("2006-01-02 15:04 UTC"))
+			}
+			return m, nil
+		}
+	}
+
+	views, err := s.machineViews(ctx, laneID)
+	if err != nil {
+		return MachineView{}, err
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	var (
+		mu    sync.Mutex
+		found *MachineView
+		wg    sync.WaitGroup
+	)
+	for _, v := range views {
+		if !v.Online || !v.Policy.AllowExec {
+			continue
+		}
+		mv := v
+		wg.Go(func() {
+			var res protocol.JobListResult
+			if err := s.call(probeCtx, laneID, mv.ID, protocol.MethodJobList, protocol.JobListParams{}, &res); err != nil {
+				return
+			}
+			for _, j := range res.Jobs {
+				if j.JobID == jobID {
+					s.jobs.remember(laneID, jobID, mv.ID)
+					mu.Lock()
+					if found == nil {
+						c := mv
+						found = &c
+					}
+					mu.Unlock()
+					cancel()
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if found != nil {
+		return *found, nil
+	}
+	return MachineView{}, fmt.Errorf("job %q not found on any online machine in this lane (pass machine if needed)", jobID)
 }
 
 // transfer streams from_path on one machine to to_path on another.
@@ -228,6 +360,11 @@ func (b backend) Machines(ctx context.Context, laneID string) ([]mcp.Machine, er
 
 func (b backend) Resolve(ctx context.Context, laneID, ref string) (mcp.Machine, error) {
 	v, err := b.s.resolveMachine(ctx, laneID, ref)
+	return toMCP(v), err
+}
+
+func (b backend) ResolveJobMachine(ctx context.Context, laneID, jobID string) (mcp.Machine, error) {
+	v, err := b.s.resolveJobMachine(ctx, laneID, jobID)
 	return toMCP(v), err
 }
 

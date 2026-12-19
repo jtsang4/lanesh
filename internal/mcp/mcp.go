@@ -46,6 +46,8 @@ func (m Machine) HasFeature(f string) bool {
 type Backend interface {
 	Machines(ctx context.Context, laneID string) ([]Machine, error)
 	Resolve(ctx context.Context, laneID, ref string) (Machine, error)
+	// ResolveJobMachine finds the online machine in laneID that owns jobID.
+	ResolveJobMachine(ctx context.Context, laneID, jobID string) (Machine, error)
 	Call(ctx context.Context, laneID, machineID, method string, params, out any) error
 	Transfer(ctx context.Context, laneID string, from, to Machine, fromPath, toPath string, overwrite bool) (protocol.TransferResult, error)
 	Audit(ctx context.Context, e store.AuditEntry)

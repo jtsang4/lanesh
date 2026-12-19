@@ -25,13 +25,15 @@ import (
 // EndMarker is the last line of every tool result.
 const EndMarker = "[lanesh] end of result"
 
-// Budgets, in estimated tokens.
+// Budgets, in estimated tokens or bytes. Defaults stay safely below the ~10 KB
+// inline ceiling of clients that spill larger MCP tool results to disk.
 const (
-	resultBudget   = 7000     // a whole result
-	skillsBudget   = 2800     // the skill list inside describe_machine
-	descMaxRunes   = 140      // skill descriptions in lists
-	fileReadBudget = 20 << 10 // bytes read from a file or job at once
-	execMaxOutput  = 6_500    // combined stdout+stderr bytes shown inline by exec
+	resultBudget    = 7000    // a whole result, in estimated tokens
+	skillsBudget    = 2800    // the skill list inside describe_machine, in estimated tokens
+	descMaxRunes    = 140     // skill descriptions in lists
+	fileReadBudget  = 8 << 10 // default bytes read from a file or job at once
+	execMaxOutput   = 8_000   // combined stdout+stderr bytes shown inline by exec
+	grepResultBytes = 8_500   // inline byte cap for grep match lines
 )
 
 // estimateTokens approximates the token count of s: about four ASCII

@@ -33,11 +33,14 @@ const (
 	// FeatureJobReadWait: the daemon supports stream="both", stderr_offset,
 	// wait_until ("output"|"idle"|"exit"), idle_ms, and match on job.read.
 	FeatureJobReadWait = "job.read.wait"
+	// FeatureJobReadTail: the daemon supports negative offset/stderr_offset on
+	// job.read to read the last N bytes of a stream.
+	FeatureJobReadTail = "job.read.tail"
 )
 
 // Features returns the features daemons of this build announce.
 func Features() []string {
-	return []string{FeatureTransferParts, FeatureTransferGzip, FeatureFileLines, FeatureJobReadWait}
+	return []string{FeatureTransferParts, FeatureTransferGzip, FeatureFileLines, FeatureJobReadWait, FeatureJobReadTail}
 }
 
 // HTTPErrorMessage returns the message of a Lanesh HTTP error response,

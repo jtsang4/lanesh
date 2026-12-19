@@ -354,6 +354,10 @@ func (s *Server) cJobRead(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotImplemented, "this machine runs an older Lanesh that does not support this yet; it updates itself automatically, so try again in a minute")
 		return
 	}
+	if (p.Offset < 0 || p.StderrOffset < 0) && !slices.Contains(m.Features, protocol.FeatureJobReadTail) {
+		writeError(w, http.StatusNotImplemented, "this machine runs an older Lanesh that does not support this yet; it updates itself automatically, so try again in a minute")
+		return
+	}
 	p.JobID = r.PathValue("job")
 	var res protocol.JobReadResult
 	if err := s.call(r.Context(), c.laneID, m.ID, protocol.MethodJobRead, p, &res); err != nil {

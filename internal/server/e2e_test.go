@@ -403,9 +403,11 @@ func TestEndToEnd(t *testing.T) {
 	})
 	mustContain(t, "background exec", bg, "still running", "follow with job_read", `match="..."`)
 	bgID := match(t, regexp.MustCompile(`\(job (\S+)\)\n`), bg)
-	// job_read defaults to stream="both" (and auto-waits up to 30s when match is set), catching stderr readiness lines without specifying stream.
+	mustContain(t, "background exec hint includes machine", bg, `machine="alpha"`, `job_id="`+bgID+`"`)
+	// job_read omits machine (inferred from job_id), defaults to stream="both",
+	// and auto-waits up to 30s when match is set.
 	bothRead := mustCall(t, s, "job_read", map[string]any{
-		"machine": "alpha", "job_id": bgID, "match": "errline",
+		"job_id": bgID, "match": "errline",
 	})
 	mustContain(t, "job_read default both+match", bothRead, "matched", "[lanesh] begin stdout", "started", "[lanesh] begin stderr", "errline", "no more output yet; the job is running")
 
@@ -418,11 +420,18 @@ func TestEndToEnd(t *testing.T) {
 	allJobs := mustCall(t, s, "job_list", map[string]any{"machine": "alpha", "include_finished": true})
 	mustContain(t, "job_list finished", allJobs, "4 jobs", "- "+bgID+": still running")
 
-	mustContain(t, "job_kill", mustCall(t, s, "job_kill", map[string]any{"machine": "alpha", "job_id": bgID}), "killed")
-	read := mustCall(t, s, "job_read", map[string]any{"machine": "alpha", "job_id": bgID})
+	// job_kill also infers machine from job_id.
+	mustContain(t, "job_kill", mustCall(t, s, "job_kill", map[string]any{"job_id": bgID}), "killed")
+	read := mustCall(t, s, "job_read", map[string]any{"job_id": bgID})
 	mustContain(t, "job_read default both finished", read, "started", "errline", "end of output; the job has finished")
 	readOut := mustCall(t, s, "job_read", map[string]any{"machine": "alpha", "job_id": bgID, "stream": "stdout"})
 	mustContain(t, "job_read explicit stdout", readOut, "started", "end of stdout; the job has finished")
+	// Negative offset reads the tail of stdout without bogus dropped-bytes warning.
+	tailOut := mustCall(t, s, "job_read", map[string]any{"job_id": bgID, "stream": "stdout", "offset": -5})
+	mustContain(t, "job_read negative tail", tailOut, "ted", "end of stdout; the job has finished")
+	if strings.Contains(tailOut, "dropped") {
+		t.Fatalf("negative offset must not report dropped bytes:\n%s", tailOut)
+	}
 
 	// Files, editing (create + surgical edits + overwrite), directory listing, grep, image reading, and transfers work directly without a briefing token.
 	mustContain(t, "edit_file create", mustCall(t, s, "edit_file", map[string]any{"machine": "alpha", "path": "out/report.txt", "content": "hello from alpha\nline two\nline three\n"}), "wrote 37 B")

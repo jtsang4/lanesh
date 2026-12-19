@@ -200,7 +200,7 @@ type ReadSkillInput struct {
 	Path     string   `json:"path,omitempty" jsonschema:"relative file or dir/"`
 	Paths    []string `json:"paths,omitempty" jsonschema:"whole files (no offset/limit)"`
 	Offset   int64    `json:"offset,omitempty" jsonschema:"byte offset"`
-	Limit    int64    `json:"limit,omitempty" jsonschema:"max bytes (default 20480)"`
+	Limit    int64    `json:"limit,omitempty" jsonschema:"max bytes (default 8192)"`
 }
 
 // maxPaths caps read_skill paths per call.
@@ -417,8 +417,8 @@ func (t *Tools) exec(ctx context.Context, c caller, in ExecInput) (*text, error)
 	writeStream(&out, "stdout", st.Stdout, st.StdoutBytes)
 	writeStream(&out, "stderr", st.Stderr, st.StderrBytes)
 	if st.Status == protocol.JobRunning {
-		out.line("[lanesh] follow with job_read job_id=%q offset=%d stderr_offset=%d wait_ms=30000 (or wait_until=\"idle\"|\"exit\", match=\"...\"); stop with job_kill.",
-			st.JobID, st.StdoutBytes, st.StderrBytes)
+		out.line("[lanesh] follow with job_read machine=%q job_id=%q offset=%d stderr_offset=%d wait_ms=30000 (or wait_until=\"idle\"|\"exit\", match=\"...\"); stop with job_kill.",
+			m.Name, st.JobID, st.StdoutBytes, st.StderrBytes)
 	}
 	return &out, nil
 }
@@ -456,24 +456,37 @@ func writeStream(out *text, name, data string, total int64) {
 
 // JobReadInput reads job output.
 type JobReadInput struct {
-	Machine      string `json:"machine"`
+	Machine      string `json:"machine,omitempty" jsonschema:"inferred from job_id if omitted"`
 	JobID        string `json:"job_id"`
 	Stream       string `json:"stream,omitempty" jsonschema:"both (default), stdout, or stderr"`
-	Offset       int64  `json:"offset,omitempty" jsonschema:"byte offset (stdout if both)"`
-	StderrOffset int64  `json:"stderr_offset,omitempty" jsonschema:"stderr byte offset (if both)"`
-	Limit        int    `json:"limit,omitempty" jsonschema:"max bytes (default 20480)"`
+	Offset       int64  `json:"offset,omitempty" jsonschema:"byte offset (negative reads last N bytes)"`
+	StderrOffset int64  `json:"stderr_offset,omitempty" jsonschema:"stderr byte offset (negative reads last N bytes)"`
+	Limit        int    `json:"limit,omitempty" jsonschema:"max bytes (default 8192)"`
 	WaitMS       int    `json:"wait_ms,omitempty" jsonschema:"max wait ms (cap 60000; default 30000 with wait_until/match, else 0)"`
 	WaitUntil    string `json:"wait_until,omitempty" jsonschema:"output (default), idle (new output then quiet), or exit"`
 	Match        string `json:"match,omitempty" jsonschema:"Go regex on new output (overrides wait_until)"`
 }
 
+func (t *Tools) resolveJobMachine(ctx context.Context, c caller, machineRef, jobID string) (Machine, error) {
+	if strings.TrimSpace(jobID) == "" {
+		return Machine{}, errors.New("job_id is required")
+	}
+	if strings.TrimSpace(machineRef) != "" {
+		return t.online(ctx, c, machineRef)
+	}
+	return t.backend.ResolveJobMachine(ctx, c.laneID, strings.TrimSpace(jobID))
+}
+
 func (t *Tools) jobRead(ctx context.Context, c caller, in JobReadInput) (*text, error) {
-	m, err := t.online(ctx, c, in.Machine)
+	m, err := t.resolveJobMachine(ctx, c, in.Machine, in.JobID)
 	if err != nil {
 		return nil, err
 	}
 	usesV2 := in.Stream == "both" || in.StderrOffset != 0 || in.WaitUntil != "" || in.Match != ""
 	if usesV2 && !m.HasFeature(protocol.FeatureJobReadWait) {
+		return nil, errors.New(olderDaemonMsg)
+	}
+	if (in.Offset < 0 || in.StderrOffset < 0) && !m.HasFeature(protocol.FeatureJobReadTail) {
 		return nil, errors.New(olderDaemonMsg)
 	}
 	stream := in.Stream
@@ -484,8 +497,6 @@ func (t *Tools) jobRead(ctx context.Context, c caller, in JobReadInput) (*text, 
 			stream = "stdout"
 		}
 	}
-	in.Offset = max(in.Offset, 0)
-	in.StderrOffset = max(in.StderrOffset, 0)
 	var res protocol.JobReadResult
 	err = t.backend.Call(ctx, c.laneID, m.ID, protocol.MethodJobRead,
 		protocol.JobReadParams{
@@ -510,10 +521,10 @@ func (t *Tools) jobRead(ctx context.Context, c caller, in JobReadInput) (*text, 
 			res.JobID, m.Name, state, matched,
 			res.Offset, res.NextOffset, res.Total,
 			res.StderrOffset, res.StderrNextOffset, res.StderrTotal)
-		if res.Offset > in.Offset {
+		if in.Offset >= 0 && res.Offset > in.Offset {
 			out.line("[lanesh] stdout bytes %d-%d were dropped from the job's buffer and cannot be read.", in.Offset, res.Offset)
 		}
-		if res.StderrOffset > in.StderrOffset {
+		if in.StderrOffset >= 0 && res.StderrOffset > in.StderrOffset {
 			out.line("[lanesh] stderr bytes %d-%d were dropped from the job's buffer and cannot be read.", in.StderrOffset, res.StderrOffset)
 		}
 		if res.Data != "" {
@@ -539,7 +550,7 @@ func (t *Tools) jobRead(ctx context.Context, c caller, in JobReadInput) (*text, 
 	}
 
 	out.line("[lanesh] job %s on %q (%s%s): %s bytes %d-%d of %d", res.JobID, m.Name, state, matched, res.Stream, res.Offset, res.NextOffset, res.Total)
-	if res.Offset > in.Offset {
+	if in.Offset >= 0 && res.Offset > in.Offset {
 		out.line("[lanesh] bytes %d-%d were dropped from the job's buffer and cannot be read.", in.Offset, res.Offset)
 	}
 	if res.Data != "" {
@@ -560,13 +571,13 @@ func (t *Tools) jobRead(ctx context.Context, c caller, in JobReadInput) (*text, 
 
 // JobKillInput stops a job.
 type JobKillInput struct {
-	Machine string `json:"machine"`
+	Machine string `json:"machine,omitempty" jsonschema:"inferred from job_id if omitted"`
 	JobID   string `json:"job_id"`
 	Signal  string `json:"signal,omitempty" jsonschema:"TERM, INT, or KILL (default)"`
 }
 
 func (t *Tools) jobKill(ctx context.Context, c caller, in JobKillInput) (*text, error) {
-	m, err := t.online(ctx, c, in.Machine)
+	m, err := t.resolveJobMachine(ctx, c, in.Machine, in.JobID)
 	if err != nil {
 		return nil, err
 	}
@@ -651,7 +662,7 @@ type ReadFileInput struct {
 	StartLine int    `json:"start_line,omitempty" jsonschema:"1-based start line"`
 	EndLine   int    `json:"end_line,omitempty" jsonschema:"1-based end line (inclusive)"`
 	Offset    int64  `json:"offset,omitempty" jsonschema:"byte offset"`
-	Limit     int64  `json:"limit,omitempty" jsonschema:"max bytes (default 20480)"`
+	Limit     int64  `json:"limit,omitempty" jsonschema:"max bytes (default 8192)"`
 }
 
 func (t *Tools) readFile(ctx context.Context, c caller, in ReadFileInput) (*text, error) {
@@ -915,7 +926,7 @@ func (t *Tools) grep(ctx context.Context, c caller, in GrepInput) (*text, error)
 	shown := 0
 	for _, g := range matches {
 		line := fmt.Sprintf("%s:%d: %s", g.Path, g.Line, g.Text)
-		if out.tokens()+estimateTokens(line) > resultBudget {
+		if shown > 0 && (out.tokens()+estimateTokens(line) > resultBudget || out.b.Len()+len(line) > grepResultBytes) {
 			break
 		}
 		out.raw(line)

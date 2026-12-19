@@ -2,6 +2,7 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -21,19 +22,21 @@ import (
 
 // Defaults and limits.
 const (
-	DefaultWait      = 30 * time.Second
-	MaxWait          = 10 * time.Minute
-	DefaultMaxOutput = 6_500
-	DefaultBuffer    = 16 << 20
-	DefaultRetention = time.Hour
-	DefaultReadLimit = 20 << 10
-	MaxReadLimit     = 1 << 20
-	MaxReadWait      = time.Minute
-	DefaultCoalesce  = 300 * time.Millisecond
-	DefaultIdleWait  = 1500 * time.Millisecond
-	MaxIdleWait      = 15 * time.Second
-	MaxRunning       = 64
-	maxMatchScan     = 256 << 10
+	DefaultWait        = 30 * time.Second
+	MaxWait            = 10 * time.Minute
+	DefaultMaxOutput   = 8_000
+	DefaultBuffer      = 16 << 20
+	DefaultRetention   = time.Hour
+	DefaultReadLimit   = 20 << 10
+	MaxReadLimit       = 1 << 20
+	MaxReadWait        = time.Minute
+	DefaultCoalesce    = 300 * time.Millisecond
+	DefaultIdleWait    = 1500 * time.Millisecond
+	MaxIdleWait        = 15 * time.Second
+	MaxRunning         = 64
+	maxMatchScan       = 256 << 10
+	minInlineOmitBytes = 256
+	hintReadLimit      = 8 << 10
 )
 
 // Errors returned by the manager.
@@ -243,14 +246,14 @@ func (m *Manager) wait(j *job, cmd *exec.Cmd) {
 
 // inline renders a stream for an exec result, keeping head and tail when the
 // output exceeds maxOut bytes (or an equivalent wide-character token budget).
-func inline(r *ring, stream string, maxOut int) (text string, total int64, truncated bool) {
+func inline(r *ring, jobID, stream string, maxOut int) (text string, total int64, truncated bool) {
 	data, total, dropped := r.Snapshot()
 	if maxOut <= 0 {
 		return "", total, len(data) > 0 || dropped > 0
 	}
 	limit := maxOut
 	// Cap wide-character (e.g. CJK) output by estimated tokens too: ~30% of
-	// byte budget corresponds to ~1,950 tokens for the 6,500-byte default,
+	// byte budget corresponds to ~2,400 tokens for the 8,000-byte default,
 	// avoiding client-side spill-to-disk on dense CJK output while leaving
 	// ASCII output governed by the byte budget.
 	if maxTokens := max(maxOut*3/10, 100); len(data) <= limit {
@@ -258,27 +261,46 @@ func inline(r *ring, stream string, maxOut int) (text string, total int64, trunc
 			limit = max(len(data)*maxTokens/tok, 64)
 		}
 	}
-	if len(data) <= limit && dropped == 0 {
+	minOmit := min(minInlineOmitBytes, max(limit/2, 1))
+	if dropped == 0 && len(data) <= limit+minOmit {
 		return toText(data), total, false
 	}
 	if len(data) <= limit {
 		return fmt.Sprintf("[lanesh] %d earlier bytes were dropped from the job's buffer\n", dropped) + toText(data), total, true
 	}
 	head, tail := trimHeadTail(data, limit)
-	omitted := total - dropped - int64(len(head)) - int64(len(tail))
+	omittedStart := dropped + int64(len(head))
+	omittedEnd := total - int64(len(tail))
+	omitted := omittedEnd - omittedStart
+	if dropped == 0 && omitted < int64(minOmit) {
+		return toText(data), total, false
+	}
 	note := ""
 	if dropped > 0 {
 		note = fmt.Sprintf("[lanesh] %d earlier bytes were dropped from the job's buffer\n", dropped)
 	}
-	return fmt.Sprintf("%s%s\n[lanesh] %d bytes omitted here; read them with job_read stream=%s offset=%d\n%s",
-		note, toText(head), omitted, stream, dropped+int64(len(head)), toText(tail)), total, true
+	sep := "\n"
+	if bytes.HasSuffix(head, []byte("\n")) {
+		sep = ""
+	}
+	tailNote := ""
+	if len(tail) > 0 {
+		tailNote = fmt.Sprintf("; tail %d-%d shown below", omittedEnd, total)
+	}
+	jobArg := ""
+	if jobID != "" {
+		jobArg = fmt.Sprintf(" job_id=%q", jobID)
+	}
+	readLimit := min(omitted, int64(hintReadLimit))
+	return fmt.Sprintf("%s%s%s[lanesh] %d bytes omitted (bytes %d-%d%s); read with job_read%s stream=%s offset=%d limit=%d\n%s",
+		note, toText(head), sep, omitted, omittedStart, omittedEnd, tailNote, jobArg, stream, omittedStart, readLimit, toText(tail)), total, true
 }
 
 func (m *Manager) status(j *job, maxOut int) protocol.JobStatus {
 	status, code, dur := j.state()
 	outBudget, errBudget := splitStreamBudget(j.stdout.Len(), j.stderr.Len(), maxOut)
-	out, outTotal, outTrunc := inline(j.stdout, "stdout", outBudget)
-	errText, errTotal, errTrunc := inline(j.stderr, "stderr", errBudget)
+	out, outTotal, outTrunc := inline(j.stdout, j.id, "stdout", outBudget)
+	errText, errTotal, errTrunc := inline(j.stderr, j.id, "stderr", errBudget)
 	return protocol.JobStatus{
 		JobID: j.id, Status: status, ExitCode: code, Command: j.command, Cwd: j.cwd, Shell: j.shell,
 		StartedAt: j.started.Unix(), DurationMS: dur.Milliseconds(),
@@ -306,14 +328,21 @@ func splitStreamBudget(outAvail, errAvail, total int) (int, int) {
 	return half, total - half
 }
 
-// trimToTokens caps text bytes when wide characters (e.g. CJK) push estimated
-// token count far above a safe inline threshold, preserving head and tail.
+// trimHeadTail slices data to keep head and tail within limit bytes, aligning
+// on newline boundaries when possible (so multi-line output is not split
+// mid-line) and always respecting UTF-8 rune boundaries.
 func trimHeadTail(data []byte, limit int) (head, tail []byte) {
 	half := limit / 2
 	head = cutRuneBoundary(data[:half])
+	if nl := bytes.LastIndexByte(head, '\n'); nl >= len(head)/2 {
+		head = head[:nl+1]
+	}
 	tail = data[len(data)-half:]
 	for len(tail) > 0 && tail[0]&0xC0 == 0x80 {
 		tail = tail[1:]
+	}
+	if nl := bytes.IndexByte(tail, '\n'); nl >= 0 && nl <= len(tail)/2 {
+		tail = tail[nl+1:]
 	}
 	return head, tail
 }
@@ -381,10 +410,18 @@ func (m *Manager) Read(ctx context.Context, p protocol.JobReadParams) (protocol.
 	}
 	limit = min(limit, MaxReadLimit)
 
-	outOff := max(p.Offset, 0)
-	errOff := max(p.StderrOffset, 0)
+	rawOutOff := p.Offset
+	rawErrOff := p.StderrOffset
 	if stream == "stderr" {
-		errOff = outOff
+		rawErrOff = p.Offset
+	}
+	watchOutOff := rawOutOff
+	if watchOutOff < 0 {
+		_, _, watchOutOff, _ = j.stdout.ReadAt(0, 0)
+	}
+	watchErrOff := rawErrOff
+	if watchErrOff < 0 {
+		_, _, watchErrOff, _ = j.stderr.ReadAt(0, 0)
 	}
 
 	wait := time.Duration(p.WaitMS) * time.Millisecond
@@ -400,10 +437,13 @@ func (m *Manager) Read(ctx context.Context, p protocol.JobReadParams) (protocol.
 
 	matched := false
 	if wait > 0 {
-		matched = j.waitForRead(ctx, stream, outOff, errOff, wait, waitUntil, idleWait, limit, matchRe)
+		matched = j.waitForRead(ctx, stream, watchOutOff, watchErrOff, wait, waitUntil, idleWait, limit, matchRe)
 	} else if matchRe != nil {
-		matched = j.matchesNew(stream, outOff, errOff, matchRe)
+		matched = j.matchesNew(stream, resolveStreamOffset(j.stdout, rawOutOff), resolveStreamOffset(j.stderr, rawErrOff), matchRe)
 	}
+
+	outOff := resolveStreamOffset(j.stdout, rawOutOff)
+	errOff := resolveStreamOffset(j.stderr, rawErrOff)
 
 	status, code, _ := j.state()
 	if stream == "both" {
@@ -438,6 +478,26 @@ func (m *Manager) Read(ctx context.Context, p protocol.JobReadParams) (protocol.
 		Offset: start, NextOffset: next, Total: total, Dropped: dropped,
 		Data: toText(data), Matched: matched, EOF: status != protocol.JobRunning && next >= total,
 	}, nil
+}
+
+// resolveStreamOffset turns a caller offset into an absolute stream offset.
+// Negative offsets read the last -off bytes, advancing past any leading UTF-8
+// continuation bytes so output does not begin mid-rune.
+func resolveStreamOffset(r *ring, off int64) int64 {
+	if off >= 0 {
+		return off
+	}
+	_, _, total, dropped := r.ReadAt(0, 0)
+	start := max(dropped, total+off)
+	if start > dropped && start < total {
+		peek, pstart, _, _ := r.ReadAt(start, 4)
+		start = pstart
+		for len(peek) > 0 && peek[0]&0xC0 == 0x80 {
+			peek = peek[1:]
+			start++
+		}
+	}
+	return start
 }
 
 func readLimited(r *ring, off int64, limit int) (data []byte, start, total, dropped int64) {
