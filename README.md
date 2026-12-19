@@ -144,7 +144,7 @@ A **project** says where some work lives (a machine and a path, or several) and 
 
 Results are compact plain text kept within a token budget. Whatever Lanesh leaves out (long output, large skill trees, the rest of a file) is stated in place with how to get it, and every result ends with `[lanesh] end of result`, so an agent can tell when its client cut a result short.
 
-Every tool that touches a machine requires that machine's briefing token, a short value such as `build-box:k3f9q2ab` returned by `describe_machine` (`transfer` skips it for your own machine). When a call has no known token, nothing runs and the reply is the machine's current briefing with its token, so the agent catches up and retries in one step. When an agent holds a known token and unrelated skills change in the background, the call still runs and prepends a compact update notice with the new token and diff; only calls targeting a changed skill are blocked with a compact diff-only briefing.
+Shell and skill tools (`exec`, `read_skill`, and `grep` with `skill`) use a machine's **briefing token**, a short value such as `build-box:k3f9q2ab` returned by `describe_machine`. Plain file tools (`read_file`, `edit_file`, `list_dir`, `grep` with `path`, `transfer`) need only the machine name. When `exec` or a skill call omits or passes an unknown token, nothing runs and the reply is the machine's current briefing with its token, so the agent catches up and retries in one step. When an agent holds a known token and unrelated skills change in the background, the call still runs and prepends a compact update notice with the new token and diff; only calls targeting a changed skill are blocked with a compact diff-only briefing.
 
 ## Using the client CLI
 

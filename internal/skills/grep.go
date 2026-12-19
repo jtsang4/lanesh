@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/jtsang4/lanesh/internal/files"
 	"github.com/jtsang4/lanesh/internal/protocol"
 )
 
@@ -43,10 +44,9 @@ func Grep(idx protocol.SkillIndex, p protocol.SkillGrepParams) (protocol.SkillGr
 	if err != nil {
 		return protocol.SkillGrepResult{}, fmt.Errorf("invalid pattern: %w", err)
 	}
-	if p.Glob != "" {
-		if _, err := filepath.Match(p.Glob, "x"); err != nil {
-			return protocol.SkillGrepResult{}, fmt.Errorf("invalid glob %q: %w", p.Glob, err)
-		}
+	globs, err := files.ParseGlobs(p.Glob)
+	if err != nil {
+		return protocol.SkillGrepResult{}, err
 	}
 	limit := p.MaxMatches
 	if limit <= 0 {
@@ -73,20 +73,16 @@ func Grep(idx protocol.SkillIndex, p protocol.SkillGrepParams) (protocol.SkillGr
 		if err != nil {
 			return nil
 		}
+		rel, _ := filepath.Rel(root, path)
+		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
-			if path != start && skipDirs[d.Name()] {
+			if path != start && (skipDirs[d.Name()] || !globs.MatchDir(rel)) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		rel, _ := filepath.Rel(root, path)
-		rel = filepath.ToSlash(rel)
-		if p.Glob != "" {
-			baseMatch, _ := filepath.Match(p.Glob, filepath.Base(rel))
-			relMatch, _ := filepath.Match(p.Glob, rel)
-			if !baseMatch && !relMatch {
-				return nil
-			}
+		if !globs.MatchFile(rel) {
+			return nil
 		}
 		info, err := d.Info()
 		if err != nil || !info.Mode().IsRegular() {

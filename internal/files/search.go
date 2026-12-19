@@ -3,10 +3,13 @@ package files
 import (
 	"bufio"
 	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -104,9 +107,78 @@ func ListDir(dir string, maxDepth int, includeHidden bool) (protocol.FileListRes
 	return res, nil
 }
 
+// GlobFilter matches slash-separated paths against comma-separated positive
+// include globs and "!"-prefixed exclude globs.
+type GlobFilter struct {
+	includes []string
+	excludes []string
+}
+
+// ParseGlobs splits a comma-separated glob expression into positive includes
+// and "!"-prefixed excludes (for example "*.go,!*_test.go,!*vendor*").
+func ParseGlobs(raw string) (GlobFilter, error) {
+	var f GlobFilter
+	if strings.TrimSpace(raw) == "" {
+		return f, nil
+	}
+	for _, part := range strings.Split(raw, ",") {
+		pat := strings.TrimSpace(part)
+		if pat == "" {
+			continue
+		}
+		neg := false
+		if strings.HasPrefix(pat, "!") {
+			neg = true
+			pat = strings.TrimSpace(pat[1:])
+			if pat == "" {
+				return f, fmt.Errorf("invalid glob %q: empty exclusion", raw)
+			}
+		}
+		if _, err := filepath.Match(pat, "x"); err != nil {
+			return f, fmt.Errorf("invalid glob %q: %w", pat, err)
+		}
+		if neg {
+			f.excludes = append(f.excludes, pat)
+		} else {
+			f.includes = append(f.includes, pat)
+		}
+	}
+	return f, nil
+}
+
+// MatchDir reports whether a directory should be entered under the exclude globs.
+func (f GlobFilter) MatchDir(relSlash string) bool {
+	for _, ex := range f.excludes {
+		if matchGlob(ex, relSlash) {
+			return false
+		}
+	}
+	return true
+}
+
+// MatchFile reports whether a file path satisfies the include and exclude globs.
+func (f GlobFilter) MatchFile(relSlash string) bool {
+	for _, ex := range f.excludes {
+		if matchGlob(ex, relSlash) || matchAnySegment(ex, relSlash) {
+			return false
+		}
+	}
+	if len(f.includes) == 0 {
+		return true
+	}
+	for _, inc := range f.includes {
+		if matchGlob(inc, relSlash) {
+			return true
+		}
+	}
+	return false
+}
+
 // Grep searches UTF-8 text files under target (a file or directory) for
 // p.Pattern, skipping noise directories, binary files and files over 2 MiB.
-func Grep(target string, p protocol.FileGrepParams) (protocol.FileGrepResult, error) {
+// When ripgrep (rg) is available on PATH it is used for speed and .gitignore
+// awareness, falling back cleanly to a pure-Go walk otherwise.
+func Grep(ctx context.Context, target string, p protocol.FileGrepParams) (protocol.FileGrepResult, error) {
 	if p.Pattern == "" {
 		return protocol.FileGrepResult{}, errors.New("pattern is empty")
 	}
@@ -121,10 +193,9 @@ func Grep(target string, p protocol.FileGrepParams) (protocol.FileGrepResult, er
 	if err != nil {
 		return protocol.FileGrepResult{}, fmt.Errorf("invalid pattern: %w", err)
 	}
-	if p.Glob != "" {
-		if _, err := filepath.Match(p.Glob, "x"); err != nil {
-			return protocol.FileGrepResult{}, fmt.Errorf("invalid glob %q: %w", p.Glob, err)
-		}
+	globs, err := ParseGlobs(p.Glob)
+	if err != nil {
+		return protocol.FileGrepResult{}, err
 	}
 	limit := p.MaxMatches
 	if limit <= 0 {
@@ -140,9 +211,156 @@ func Grep(target string, p protocol.FileGrepParams) (protocol.FileGrepResult, er
 		return protocol.FileGrepResult{}, err
 	}
 
+	if rgPath, err := exec.LookPath("rg"); err == nil {
+		if res, ok, err := grepRipgrep(ctx, rgPath, target, info.IsDir(), p, globs, limit); ok {
+			return res, err
+		}
+	}
+	return grepGo(ctx, target, info, re, globs, limit)
+}
+
+func grepRipgrep(ctx context.Context, rgPath, target string, isDir bool, p protocol.FileGrepParams, globs GlobFilter, limit int) (protocol.FileGrepResult, bool, error) {
+	rgCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	args := []string{
+		"--json",
+		"--no-messages",
+		"--hidden",
+		"--no-ignore-parent",
+		"--max-filesize", "2M",
+	}
+	if !p.Regex {
+		args = append(args, "-F")
+	}
+	if p.IgnoreCase {
+		args = append(args, "-i")
+	} else {
+		args = append(args, "-s")
+	}
+	for dir := range SkipDirs {
+		args = append(args, "--glob", "!"+dir)
+	}
+	for _, inc := range globs.includes {
+		args = append(args, "--glob", inc)
+	}
+	for _, ex := range globs.excludes {
+		args = append(args, "--glob", "!"+ex)
+	}
+
+	var dir, searchArg string
+	if isDir {
+		root, err := filepath.EvalSymlinks(target)
+		if err != nil {
+			root = target
+		}
+		dir = root
+		searchArg = "."
+	} else {
+		dir = filepath.Dir(target)
+		searchArg = filepath.Base(target)
+	}
+	args = append(args, "--", p.Pattern, searchArg)
+
+	cmd := exec.CommandContext(rgCtx, rgPath, args...) //nolint:gosec // Pattern and target are passed after "--".
+	cmd.Dir = dir
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return protocol.FileGrepResult{}, false, nil
+	}
+	if err := cmd.Start(); err != nil {
+		return protocol.FileGrepResult{}, false, nil
+	}
+
+	res := protocol.FileGrepResult{Path: target, Matches: []protocol.GrepMatch{}}
+	seenFiles := map[string]bool{}
+	sc := bufio.NewScanner(stdout)
+	sc.Buffer(make([]byte, 64<<10), 4<<20)
+
+	type rgText struct {
+		Text string `json:"text"`
+	}
+	type rgMsg struct {
+		Type string `json:"type"`
+		Data struct {
+			Path       rgText `json:"path"`
+			Lines      rgText `json:"lines"`
+			LineNumber int    `json:"line_number"`
+			Stats      struct {
+				Searches int `json:"searches"`
+			} `json:"stats"`
+		} `json:"data"`
+	}
+
+	stoppedEarly := false
+	for sc.Scan() {
+		var msg rgMsg
+		if json.Unmarshal(sc.Bytes(), &msg) != nil {
+			continue
+		}
+		switch msg.Type {
+		case "match":
+			if len(res.Matches) >= limit {
+				res.Truncated = true
+				stoppedEarly = true
+				cancel()
+				break
+			}
+			rel := filepath.ToSlash(msg.Data.Path.Text)
+			rel = strings.TrimPrefix(rel, "./")
+			if !seenFiles[rel] {
+				seenFiles[rel] = true
+				res.FilesMatched++
+			}
+			line := strings.TrimRight(msg.Data.Lines.Text, "\r\n")
+			res.Matches = append(res.Matches, protocol.GrepMatch{
+				Path: rel,
+				Line: msg.Data.LineNumber,
+				Text: clipRunes(line, maxGrepLineRunes),
+			})
+		case "summary":
+			if msg.Data.Stats.Searches > res.FilesSearched {
+				res.FilesSearched = msg.Data.Stats.Searches
+			}
+		}
+		if stoppedEarly {
+			break
+		}
+	}
+	waitErr := cmd.Wait()
+	if ctx.Err() != nil {
+		return protocol.FileGrepResult{}, true, ctx.Err()
+	}
+	if stoppedEarly {
+		if res.FilesSearched < res.FilesMatched {
+			res.FilesSearched = res.FilesMatched
+		}
+		return res, true, nil
+	}
+	if waitErr != nil {
+		var ee *exec.ExitError
+		// Exit code 1 means "no matches" in ripgrep; exit code 2 with zero
+		// matches (e.g. a Go-only regex feature) falls back to pure-Go grep.
+		if errors.As(waitErr, &ee) && ee.ExitCode() == 1 {
+			return res, true, nil
+		}
+		if len(res.Matches) == 0 && res.FilesSearched == 0 {
+			return protocol.FileGrepResult{}, false, nil
+		}
+	}
+	if res.FilesSearched < res.FilesMatched {
+		res.FilesSearched = res.FilesMatched
+	}
+	return res, true, nil
+}
+
+func grepGo(ctx context.Context, target string, info fs.FileInfo, re *regexp.Regexp, globs GlobFilter, limit int) (protocol.FileGrepResult, error) {
 	res := protocol.FileGrepResult{Path: target, Matches: []protocol.GrepMatch{}}
 	grepOne := func(fullPath, displayPath string, size int64) error {
-		if p.Glob != "" && !matchGlob(p.Glob, displayPath) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !globs.MatchFile(displayPath) {
 			return nil
 		}
 		if size > maxGrepFileSize {
@@ -153,7 +371,7 @@ func Grep(target string, p protocol.FileGrepParams) (protocol.FileGrepResult, er
 		if err != nil {
 			return nil
 		}
-		if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
+		if bytes.IndexByte(data[:min(len(data), 8192)], 0) >= 0 || bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
 			return nil
 		}
 		res.FilesSearched++
@@ -181,7 +399,9 @@ func Grep(target string, p protocol.FileGrepParams) (protocol.FileGrepResult, er
 	}
 
 	if !info.IsDir() {
-		_ = grepOne(target, filepath.Base(target), info.Size())
+		if err := grepOne(target, filepath.Base(target), info.Size()); err != nil && !errors.Is(err, filepath.SkipAll) {
+			return protocol.FileGrepResult{}, err
+		}
 		return res, nil
 	}
 
@@ -189,12 +409,20 @@ func Grep(target string, p protocol.FileGrepParams) (protocol.FileGrepResult, er
 	if err != nil {
 		root = target
 	}
-	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
 		if err != nil {
 			return nil
 		}
+		rel, rerr := filepath.Rel(root, path)
+		if rerr != nil {
+			return nil
+		}
+		relSlash := filepath.ToSlash(rel)
 		if d.IsDir() {
-			if path != root && SkipDirs[d.Name()] {
+			if path != root && (SkipDirs[d.Name()] || !globs.MatchDir(relSlash)) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -203,12 +431,11 @@ func Grep(target string, p protocol.FileGrepParams) (protocol.FileGrepResult, er
 		if err != nil || !fi.Mode().IsRegular() {
 			return nil
 		}
-		rel, err := filepath.Rel(root, path)
-		if err != nil {
-			return nil
-		}
-		return grepOne(path, filepath.ToSlash(rel), fi.Size())
+		return grepOne(path, relSlash, fi.Size())
 	})
+	if walkErr != nil && !errors.Is(walkErr, filepath.SkipAll) {
+		return protocol.FileGrepResult{}, walkErr
+	}
 	return res, nil
 }
 
@@ -218,6 +445,15 @@ func matchGlob(pattern, relSlash string) bool {
 	}
 	ok, _ := filepath.Match(pattern, relSlash)
 	return ok
+}
+
+func matchAnySegment(pattern, relSlash string) bool {
+	for _, seg := range strings.Split(relSlash, "/") {
+		if ok, _ := filepath.Match(pattern, seg); ok {
+			return true
+		}
+	}
+	return false
 }
 
 func clipRunes(s string, n int) string {

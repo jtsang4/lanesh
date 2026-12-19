@@ -851,7 +851,7 @@ type GrepInput struct {
 	Skill         string `json:"skill,omitempty" jsonschema:"search inside this skill"`
 	Regex         bool   `json:"regex,omitempty" jsonschema:"Go regex (default: literal)"`
 	CaseSensitive bool   `json:"case_sensitive,omitempty" jsonschema:"default: case-insensitive"`
-	Glob          string `json:"glob,omitempty" jsonschema:"filename glob, e.g. *.go"`
+	Glob          string `json:"glob,omitempty" jsonschema:"globs, e.g. *.go,!*vendor*"`
 	MaxMatches    int    `json:"max_matches,omitempty" jsonschema:"default 100, max 500"`
 }
 

@@ -2,6 +2,7 @@ package files
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"image"
@@ -9,6 +10,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -197,7 +199,7 @@ func TestListDirAndGrep(t *testing.T) {
 	}
 
 	// Grep across directory skips .git, node_modules, binary files; honors glob.
-	gr, err := Grep(dir, protocol.FileGrepParams{Pattern: "WORLD", IgnoreCase: true, Glob: "*.go"})
+	gr, err := Grep(context.Background(), dir, protocol.FileGrepParams{Pattern: "WORLD", IgnoreCase: true, Glob: "*.go"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,8 +207,39 @@ func TestListDirAndGrep(t *testing.T) {
 		t.Fatalf("grep *.go = %+v", gr)
 	}
 
+	// Exclude globs (comma-separated, "!"-prefixed) work in both rg and Go fallback.
+	if err := os.MkdirAll(filepath.Join(dir, "kitex_gen"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "kitex_gen", "gen.go"), []byte("package gen\n// world match generated\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	grEx, err := Grep(context.Background(), dir, protocol.FileGrepParams{Pattern: "world", IgnoreCase: true, Glob: "*.go,!*kitex_gen*"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(grEx.Matches) != 1 || grEx.Matches[0].Path != "src/main.go" {
+		t.Fatalf("grep exclude glob = %+v", grEx)
+	}
+
+	// Pure-Go fallback also respects exclude globs and context cancellation.
+	globs, err := ParseGlobs("*.go,!*kitex_gen*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, _ := os.Stat(dir)
+	grGo, err := grepGo(context.Background(), dir, info, regexp.MustCompile("(?i)world"), globs, 100)
+	if err != nil || len(grGo.Matches) != 1 || grGo.Matches[0].Path != "src/main.go" {
+		t.Fatalf("grepGo exclude glob = %+v, %v", grGo, err)
+	}
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := grepGo(cancelCtx, dir, info, regexp.MustCompile("world"), GlobFilter{}, 100); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled grepGo err = %v", err)
+	}
+
 	// Grep on single file works too.
-	grFile, err := Grep(filepath.Join(dir, "README.md"), protocol.FileGrepParams{Pattern: "world"})
+	grFile, err := Grep(context.Background(), filepath.Join(dir, "README.md"), protocol.FileGrepParams{Pattern: "world"})
 	if err != nil {
 		t.Fatal(err)
 	}

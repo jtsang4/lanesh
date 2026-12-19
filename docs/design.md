@@ -269,9 +269,10 @@ Server 回复 `welcome`，包含 Server 版本、协议版本范围和 Lane 信�
 - 守护进程收到 `welcome` 后执行自动升级判断（见 §11.4）。
 - 同一协议版本内新增、需要两端配合的行为，用 `hello.features` 中的能力名协商，不按产品版本号判断。
 
-### 6.4 心跳与重连
+### 6.4 心跳、超时与重连
 
-- 心跳间隔 25 秒，必须小于常见反向代理的空闲超时（Traefik、Cloudflare 等约在 60–100 秒）。连续 3 次未收到 pong 视为断线。
+- 心跳间隔 20 秒，单次 ping 超时 15 秒（最坏约 35 秒摘除失联或休眠节点，显著低于 Traefik、Cloudflare 等约 60–100 秒的代理空闲/源站超时）。
+- Server 对所有派发给守护进程的 RPC 按方法设置服务端超时（`describe`/`stat`/`path.inspect` 20 秒，常规文件与任务操作 30 秒，`grep` 45 秒，`exec`/`job_read` 按请求等待时间另加 15 秒余量），避免单个休眠或等待系统隐私授权的节点拖死整条 MCP HTTP 连接。
 - 断线后按指数退避重连（1 秒起，最大 60 秒，带随机抖动）。
 - Server 侧记录机器的在线状态和最后在线时间。机器离线后在列表中显示为离线，不会消失。
 
@@ -365,10 +366,10 @@ Web UI 会为常见客户端生成可以直接复制的配置。
 
 - 第一行以 `[lanesh]` 开头，说明下面是什么。
 - 文件内容、命令输出等成段内容以 `[lanesh] begin <名称>` 开始、`[lanesh] end <名称>` 结束。
-- Lanesh 自己省略的内容（超出预算、超出上限、二进制文件等）都在原处用一行 `[lanesh] …` 说明省略了多少，以及怎样读取剩下的部分（例如 `read on with offset=20480`）。
+- Lanesh 自己省略的内容（超出预算、超出上限、二进制文件等）都在原处用一行 `[lanesh] …` 说明省略了多少，以及怎样读取剩下的部分（例如 `read on with offset=8192`）。
 - 最后一行总是 `[lanesh] end of result`，错误结果也一样。Agent 没有看到这一行，或者看到 `begin` 却没有对应的 `end`，就说明客户端截断了结果。instructions 中写明了这条规则。
 
-结果有预算，尽量不触发客户端的截断（Claude Code、Codex 等对单次工具输出的上限大约在 1 万到 2.5 万 token）：整个结果约 7,000 token，`describe_machine` 中的 skill 列表约 2,800 token，列表中的描述最多 140 字符，单次读文件默认 20KB。
+结果有预算，尽量不触发客户端的截断或落盘（兼顾 ~10 KB 内联阈值的 CLI 客户端以及 1 万–2.5 万 token 预算的宿主）：单次默认读取文件与任务输出为 8 KB（显式传 `limit` 可调大），`exec` 默认内联 8,000 字节，`grep` / `get_todo` / `get_project` 默认内联控制在 ~8–8.5 KB 以内，整个结果上限约 7,000 token，`describe_machine` 中的 skill 列表约 2,800 token，列表中的描述最多 140 字符。
 
 所有接受 `machine` 参数的工具，机器离线时都返回明确的错误。
 
@@ -398,39 +399,39 @@ Web UI 会为常见客户端生成可以直接复制的配置。
   - 覆盖率（命中的词占全部词的比例）优先，其次是得分，最后按名称排序。覆盖率达到 50% 的 skill 都返回；没有时返回最接近的 5 个，并说明它们只是部分匹配。
   - 结果超出预算时，说明还有多少个没有显示，并提示细化查询。不分页。
 
-**`read_skill(machine, briefing, skill, path?, paths?, offset?, limit?)`**
+**`read_skill(machine?, briefing?, skill, path?, paths?, offset?, limit?)`**
 
 - 不传 `path`：返回 skill 目录的绝对路径、`SKILL.md` 内容和文件树。
-- `path` 是文件（相对 skill 目录）：读取该文件，默认 20KB，`offset` / `limit` 分段读取；没有读完时写明剩余字节数和下一次的 `offset`。
+- `path` 是文件（相对 skill 目录）：读取该文件，默认 8KB，`offset` / `limit` 分段读取；没有读完时写明剩余字节数和下一次的 `offset`。
 - `path` 是目录（建议以 `/` 结尾）：列出该目录下的文件树。
-- `paths`：一次读取多个文件（最多 20 个），共享 20KB 预算；预算用完后没读的文件列在最后，提示下次再读。
+- `paths`：一次读取多个文件（最多 20 个），共享 8KB 默认预算；预算用完后没读的文件列在最后，提示下次再读。
 - 文件树带文件大小，`SKILL.md` 排在最前，然后是目录、文件。目录按层级逐层展开，直到超出行数预算（随 `SKILL.md` 返回时 60 行，单独列目录时 150 行）；某一层放不下时，先展开文件少的目录，更深的层级不再展开。没有展开的目录显示为一行（文件数和总大小），末尾说明如何用 `path` 列出它。守护进程最多返回 500 个条目，超出时写明。
 - 二进制文件只说明大小，不返回内容。
 - 只允许访问 skill 目录内的路径，拒绝路径穿越；只依赖 `expose_skills`，不依赖 `allow_exec`。
 
-**`exec(machine, briefing, command, cwd?, skill?, shell?, env?, stdin?, timeout_ms?, background?)`**
+**`exec(machine?, briefing?, command, cwd?, skill?, shell?, env?, stdin?, timeout_ms?, background?)`**
 
 - `skill`：把工作目录设为该 skill 的目录；与 `cwd` 同时出现时，`cwd` 视为相对 skill 目录的路径。
 - `timeout_ms` 默认 30 秒，在 MCP 层上限为 60 秒（低于 Cloudflare 等反向代理约 100 秒的源站超时，避免长命令触发 524 且丢失 `job_id`；超时后任务仍在后台运行）。
-- 返回状态行（退出码和耗时，或者"仍在运行"和 `job_id`）、工作目录和 shell，以及 stdout、stderr 两段输出。输出过长时保留头尾，省略处写明如何用 `job_read` 读取。
-- 仍在运行时，写明继续读取的 `job_read` 参数（包括 stdout 和 stderr 各自的 `offset`、`wait_until` 和 `match`）和终止方法。
+- 返回状态行（退出码和耗时，或者"仍在运行"和 `job_id`）、工作目录和 shell，以及 stdout、stderr 两段输出。输出超过 8,000 字节（且省略量不少于 256 字节）时按换行符边界保留头尾，省略处标明已展示的尾部区间以及可直接执行的 `job_read` 参数（含 `job_id`、`offset`、`limit`）。
+- 仍在运行时，写明继续读取的 `job_read` 参数（含 `machine`、`job_id`、`offset`、`stderr_offset`、`wait_until` 和 `match`）和终止方法。
 
-**`job_read(machine, job_id, stream?, offset?, stderr_offset?, limit?, wait_ms?, wait_until?, match?)`**、**`job_kill(machine, job_id, signal?)`**、**`job_list(machine, all?, include_finished?, limit?)`**
+**`job_read(machine?, job_id, stream?, offset?, stderr_offset?, limit?, wait_ms?, wait_until?, match?)`**、**`job_kill(machine?, job_id, signal?)`**、**`job_list(machine, all?, include_finished?, limit?)`**
 
-- 分别用于分段读取输出、终止任务、列出任务。任务保存在机器上，所以都需要 `machine`（stdin 交互写入与自定义静默窗口 `idle_ms` 仅保留在控制协议 `job.write` / `job.read` 与消费侧 CLI 中，不在 MCP 暴露以节省上下文）。
-- `job_read` 支持 `stream: "both" | "stdout" | "stderr"`（MCP 端对支持 `job.read.wait` 的守护进程默认 `both`，避免遗漏 `stderr`）、`wait_until: "output" | "idle" | "exit"`（`output` 带 300ms 聚包，`idle` 在收到新输出并静默 1.5s 后返回）与 `match` 正则匹配唤醒（仅匹配新输出且覆盖 `wait_until`）；`wait_ms` 上限 60 秒，传 `wait_until` 或 `match` 时默认 30 秒。写明本次读取的字节范围与继续读取的 `offset` / `stderr_offset`，被环形缓冲丢弃的范围也会写明。
+- 分别用于分段读取输出、终止任务、列出任务。Server 缓存近期 `job_id → machine` 路由并在未命中时探测在线机器，因此 `job_read` / `job_kill` 可省略 `machine`；`job_list` 按机器列举仍需 `machine`（stdin 交互写入与自定义静默窗口 `idle_ms` 仅保留在控制协议 `job.write` / `job.read` 与消费侧 CLI 中，不在 MCP 暴露以节省上下文）。
+- `job_read` 默认单次读取 8KB（可通过 `limit` 调大），支持 `stream: "both" | "stdout" | "stderr"`（MCP 端对支持 `job.read.wait` 的守护进程默认 `both`，避免遗漏 `stderr`）、负数 `offset` / `stderr_offset` 读流末尾最后 N 字节（通过 `job.read.tail` 特性协商）、`wait_until: "output" | "idle" | "exit"`（`output` 带 300ms 聚包，`idle` 在收到新输出并静默 1.5s 后返回）与 `match` 正则匹配唤醒（仅匹配新输出且覆盖 `wait_until`）；`wait_ms` 上限 60 秒，传 `wait_until` 或 `match` 时默认 30 秒。写明本次读取的字节范围与继续读取的 `offset` / `stderr_offset`，被环形缓冲丢弃的范围也会写明。
 - `job_list` 默认只列出当前 access key 正在运行的任务并将多行命令折叠为单行；`include_finished: true` 包含最近保留的已结束任务（默认上限 20，最高 100），`all: true` 列出该 Lane 在这台机器上的全部任务。
 
-**`read_file(machine, briefing, path, start_line?, end_line?, offset?, limit?)`**、**`edit_file(machine, briefing, path, old_text?, new_text?, edits?, content?, overwrite?)`**、**`list_dir(machine, briefing, path?, max_depth?, include_hidden?)`**、**`grep(machine, briefing, pattern, path?, skill?, regex?, case_sensitive?, glob?, max_matches?)`**
+**`read_file(machine, path, start_line?, end_line?, offset?, limit?)`**、**`edit_file(machine, path, old_text?, new_text?, edits?, content?, overwrite?)`**、**`list_dir(machine, path?, max_depth?, include_hidden?)`**、**`grep(machine?, briefing?, pattern, path?, skill?, regex?, case_sensitive?, glob?, max_matches?)`**
 
-- 内联文件读取、编辑/写入、目录树与文本检索。
-- `read_file` 默认读 20KB，支持按行号范围读取（输出带行号）或字节分页；PNG/JPEG/WebP/GIF 图片在 4MB 内直接以 MCP 原生 `ImageContent` 返回；其他二进制内容以 base64 返回。
+- 内联文件读取、编辑/写入、目录树与文本检索；普通路径文件操作无需简报令牌，直接传 `machine` 与路径即可。
+- `read_file` 默认读 8KB（可通过 `limit` 调大），支持按行号范围读取（输出带行号）或字节分页；PNG/JPEG/WebP/GIF 图片在 4MB 内直接以 MCP 原生 `ImageContent` 返回；其他二进制内容以 base64 返回。
 - `edit_file` 支持单次 `old_text` / `new_text` 或 `edits` 批量原子替换并返回 unified diff；传 `content` 时自动创建父目录并原子写入整文件（默认不覆盖，`overwrite: true` 时替换）。
-- `grep` 统一搜索普通路径或 skill 目录内的文本文件（默认字面量不区分大小写，`regex: true` 使用 Go RE2 正则，支持 `glob` 文件名过滤，最多 500 条匹配，跳过二进制、超过 2MB 文件与 `.git` / `node_modules` 等噪音目录）。传 `skill` 时限定在 skill 目录内（调用 `skill.grep`，仅需 `expose_skills`）；不传 `skill` 时必须指定 `path`（调用 `file.grep`，需要 `allow_exec`，避免误搜整个 home 目录）。
+- `grep` 统一搜索普通路径或 skill 目录内的文本文件（默认字面量不区分大小写，`regex: true` 使用 Go RE2 正则，支持逗号分隔的包含与 `!` 排除 `glob` 如 `*.go,!*vendor*`，最多 500 条匹配，跳过二进制、超过 2MB 文件与 `.git` / `node_modules` 等噪音目录）。搜索普通路径时守护进程优先调用 `rg`（自动遵循目标目录内 `.gitignore` 且支持上下文取消），不可用时无缝回退纯 Go 实现；传 `skill` 时限定在 skill 目录内（调用 `skill.grep`，仅需 `expose_skills` 且需简报令牌）；不传 `skill` 时必须指定 `path`（调用 `file.grep`，需要 `allow_exec`，无需简报令牌）。
 
-**`transfer(from_machine, from_briefing?, from_path, to_machine, to_briefing?, to_path, overwrite?)`**
+**`transfer(from_machine, from_path, to_machine, to_path, overwrite?)`**
 
-- 在两台机器之间传输文件或目录，见 §7。返回文件数、字节数和已校验的 `sha256`；涉及调用方本机 `(you)` 时免传本机简报令牌。
+- 在两台机器之间传输文件或目录，见 §7。返回文件数、字节数和已校验的 `sha256`；无需简报令牌。
 
 **`get_project(project?)`**、**`update_project(project, ...)`**、**`get_todo(id?, ...)`**、**`update_todo(id?, ...)`**
 
@@ -459,9 +460,9 @@ Web UI 会为常见客户端生成可以直接复制的配置。
 
 **校验**
 
-- `read_skill`、`exec`、`read_file`、`edit_file`、`list_dir`、`grep` 需要对应机器的 `briefing`；`transfer` 需要来源和目标机器各自的令牌，但涉及调用方本机（`X-Lanesh-Machine` / `?machine=` 标记的 `(you)`）时免校验本机令牌。`job_*` 操作已经存在的任务，不需要令牌。
+- 仅 `exec`、`read_skill` 与 `grep(skill=…)` 需要简报令牌，且参数在 Schema 中均为可选（省略 `briefing` 时由服务端返回简报而非 JSON Schema 报错；省略 `machine` 时可从 `briefing` 前缀自动推导；校验同时接受完整 `machine:code` 与纯 8 位 `code`）。纯文件操作（`read_file`、`edit_file`、`list_dir`、`grep(path=…)`、`transfer`）与已有任务操作（`job_*`）不要求简报令牌，避免读写项目文件时支付额外的全量 skill 列表上下文开销。
 - Server 先用自己缓存的机器状态校验；不匹配时向机器获取一次最新简报再校验，以免因为 Server 的缓存落后而误判。
-- **令牌缺失、未知或早于保留历史**时：**不执行任何操作**，直接返回最新完整简报和当前令牌，形式如下。开头一行写明下一步动作：用哪个工具、哪个参数（`transfer` 是 `from_briefing` / `to_briefing`）、哪个令牌重试，并说明不需要再调用 `describe_machine`。Agent 阅读后重试一次即可：
+- **令牌缺失、未知或早于保留历史**时：**不执行任何操作**，直接返回最新完整简报和当前令牌，形式如下。开头一行写明下一步动作：用哪个工具、哪个参数、哪个令牌重试，并说明不需要再调用 `describe_machine`。Agent 阅读后重试一次即可：
 
   ```
   [lanesh] nothing was run on "build-box": no briefing token was given.
@@ -476,9 +477,7 @@ Web UI 会为常见客户端生成可以直接复制的配置。
 
 - **持已知历史令牌、仅 skill 发生变动**时（在 `skill_history` 中匹配到令牌对应的旧版本）：
   - 若本次调用显式指向的 skill（`read_skill`、`grep(skill=…)` 或 `exec(skill=…)`）本身被修改、删除或优先级变更：**仍拦截不执行**，但只返回精简的变化 diff 与新令牌，不重传未变化的完整 skill 列表。
-  - 若为其他与变动 skill 无关的操作（普通 `exec`、文件读写编辑检索、`transfer` 或访问未变动的 skill）：**放行执行**，并在返回结果开头附带新令牌与变化 diff 提示，避免后台无关 skill 更新打断正在进行的工作或并行调用同时倾倒多份完整简报。
-
-- `transfer` 两端都需要简报时，在一次返回中给出两台机器的简报。
+  - 若为其他与变动 skill 无关的操作（普通 `exec` 或访问未变动的 skill）：**放行执行**，并在返回结果开头附带新令牌与变化 diff 提示，避免后台无关 skill 更新打断正在进行的工作或并行调用同时倾倒多份完整简报。
 
 **相对于各会话自身认知的变化报告**
 
@@ -511,18 +510,18 @@ Web UI 会为常见客户端生成可以直接复制的配置。
 |---|---|---|
 | 系统要依据它做事的 | 名称（在 Lane 内唯一，不区分大小写）；位置：机器和路径 | 字段 |
 | 能从机器上实时查到的 | 路径是否存在、符号链接展开后的真实路径（`real_path`）；是否在 Git 仓库里、当前分支、短提交哈希（`commit`）、是否为 linked worktree；目录里有没有 `AGENTS.md`、`CLAUDE.md`、`.claude/CLAUDE.md` | 每次读取时由守护进程检查（`path.inspect`，只读文件，不执行命令），不存储 |
-| 意图、规则、约定、进展 | 项目是什么、有哪些规则（例如新需求用 git worktree）、当前状态 | 说明文档：一份自由格式的 Markdown，最多 20KB |
+| 意图、规则、约定、进展 | 项目是什么、有哪些规则（例如新需求用 git worktree）、当前状态 | 说明文档：一份自由格式的 Markdown，最多 40KB |
 
 - **位置**是项目主路径的入口。worktree 这类临时工作空间不作为位置登记，需要时写在说明里。
 - **进展**不单独记录：说明里简单写一下当前状态即可，源码本身才是最新、最完整的进展。
-- **仓库里的 `AGENTS.md` / `CLAUDE.md`** 只提示 Agent 去读，不复制到 Lanesh。`CLAUDE.md` 指向 `AGENTS.md`（软链接）时标出是同一个文件，避免重复读取。机器不允许文件访问（`allow_exec` 为 false）或离线时，不检查，写明原因。
+- **仓库里的 `AGENTS.md` / `CLAUDE.md`** 只提示 Agent 去读，不复制到 Lanesh。`CLAUDE.md` 指向 `AGENTS.md`（软链接）时标出是同一个文件，避免重复读取。机器不允许文件访问（`allow_exec` 为 false）或离线时，不检查，写明原因；成功的 `path.inspect` 结果在服务端短时缓存 10 秒（机器断线立即失效），减少连续读取与 UI 轮询的跨机开销，超时时给出含休眠/系统隐私授权提示的明确说明。
 - **修订**：每次修改修订号加一，并保存一份完整快照（名称、说明、位置），保留最近 20 个，可以在界面上查看和恢复。修改都记入审计日志（`project.create` / `project.update` / `project.delete`）。
 
 **工具**
 
-- `get_project(project?)`：不传项目时列出项目名、未完成待办数和说明的第一段；传项目时返回修订号、各位置及其检查结果、说明全文，以及该项目最多 10 条未完成待办的紧凑摘要。
-- `update_project(project, create?, rename?, old_text?, new_text?, context?, revision?, add_locations?, remove_locations?)`：
-  - 修改说明优先用 `old_text` / `new_text` 局部替换：`old_text` 必须在说明中恰好出现一次，否则失败并提示重新读取，所以不会覆盖别人的修改，也不用把整篇说明发回来。只给 `new_text` 时追加到末尾。
+- `get_project(project?, offset?)`：不传项目时列出项目名、未完成待办数和说明的第一段；传项目时返回修订号、各位置及其检查结果、说明正文（超过 ~8KB 时按换行符边界分段并提示 `offset` 续读），以及该项目最多 10 条未完成待办的紧凑摘要。
+- `update_project(project, create?, rename?, old_text?, new_text?, edits?, context?, revision?, add_locations?, remove_locations?)`：
+  - 修改说明优先用 `old_text` / `new_text` 单处替换或 `edits` 原子批量替换并返回紧凑 unified diff：`old_text` 必须在说明中恰好出现一次，否则失败并提示重新读取，所以不会覆盖别人的修改，也不用把整篇说明发回来。只给 `new_text` 时追加到末尾。
   - `context` 整篇替换说明，必须带上读取时的 `revision`；项目在此之后被改过时失败。
   - `add_locations` / `remove_locations` 增删位置，机器按名称指定。
   - 新建必须写 `create: true`，避免写错名称时误建项目。
@@ -538,17 +537,17 @@ Web UI 会为常见客户端生成可以直接复制的配置。
 - **归属**：可选关联一个 Project（`project_id`）；不指定项目时归入 Lane 收件箱。删除项目时将关联待办解绑到收件箱，不丢失记录。
 - **状态机**：`open`（默认待办）、`in_progress`（推进中，记录 `claimed_by` 与 `started_at`）、`blocked`（受阻 / 待人工介入）、`done`（已完成，记录 `completed_at`）、`canceled`（已取消，保留决策记录）。
 - **优先级与标签**：`priority` 为 `high` / `normal`（默认）/ `low`；`tags` 为轻量小写标签数组（最多 10 个，无空格）。
-- **正文（`body`）与修订历史**：自由格式 Markdown（上限 20 KB），承载目标、方案、文件路径与 `- [ ]` 验收清单（服务端自动统计完成进度，Web UI 阅读态支持直接勾选与 `#12` 自动引用跳转）。每次修改递增 `revision` 供乐观锁校验；标题或正文变化时在 `todo_revisions` 保存快照，保留最近 10 个版本，方便审阅与恢复 Agent 的编辑。
-- **进展记录（`todo_notes`）**：append-only 时间线笔记（单条上限 4 KB），记录交接上下文、阻塞原因与完成结论；追加笔记不递增 `revision`，不会与正文编辑产生冲突，也可与状态流转同次提交。
+- **正文（`body`）与修订历史**：自由格式 Markdown（上限 40 KB），承载目标、方案、文件路径与 `- [ ]` 验收清单（服务端自动统计完成进度，Web UI 阅读态支持直接勾选与 `#12` 自动引用跳转）。每次修改递增 `revision` 供乐观锁校验；标题或正文变化时在 `todo_revisions` 保存快照，保留最近 10 个版本，方便审阅与恢复 Agent 的编辑。
+- **进展记录（`todo_notes`）**：append-only 时间线笔记（单条上限 12 KB），记录交接上下文、阻塞原因与完成结论；追加笔记不递增 `revision`，不会与正文编辑产生冲突，也可与新建或状态流转在同一次事务中原子提交。
 
 **工具**
 
-- `get_todo(id?, project?, status?, tag?, query?, limit?)`：
-  - 传 `id`（如 `12`、`#12` 或 `tdo_…`）时返回单条完整元信息、正文全文与进展记录。
-  - 不传 `id` 时按条件返回紧凑摘要列表（默认 `status: "active"` 即 `in_progress` / `blocked` / `open`，按状态与优先级排序，默认上限 30、最高 100）。
-- `update_todo(id?, project?, title?, status?, priority?, tags?, old_text?, new_text?, body?, revision?, note?)`：
-  - 省略 `id` 时新建（要求 `title`，`project` 可选）；传 `id` 时更新已有待办。
-  - 正文编辑与 `update_project` 一致：优先用 `old_text` / `new_text` 局部精确替换或追加，`body` 整篇替换必须带 `revision`。
+- `get_todo(id?, section?, offset?, project?, status?, tag?, query?, limit?)`：
+  - 传 `id`（如 `12`、`#12` 或 `tdo_…`）时按 `section`（默认 `all`，可选 `body`、`notes`、`meta`）返回元信息、正文与进展记录，并将默认输出控制在 ~8.5 KB 内联预算内；超出时按换行符边界分段并给出 `section="body" offset=…` 或 `section="notes" offset=…`（支持负索引读最近 N 条）续读提示，确保任意历史 Note 均可访问。
+  - 不传 `id` 时按条件返回紧凑摘要列表（默认 `status: "active"` 即 `in_progress` / `blocked` / `open`，按状态与优先级排序，默认上限 30、最高 100；结果不超过 20 条时附带正文首行摘要）。
+- `update_todo(id?, project?, title?, status?, priority?, tags?, old_text?, new_text?, edits?, body?, revision?, note?)`：
+  - 省略 `id` 时新建（要求 `title`，`project` 与初始 `note` 均在同一事务中原子提交）；传 `id` 时更新已有待办。
+  - 正文编辑与 `update_project` 一致：优先用 `old_text` / `new_text` 或 `edits` 批量原子替换并返回紧凑 unified diff，`body` 整篇替换必须带 `revision`。
   - 支持单次调用同时改状态并追加 `note`；当目标待办已由其他 access key 认领为 `in_progress` 时，在返回结果中显式提示防撞车。
   - MCP 不开放物理删除，清理或作废统一使用 `status: "canceled"`（可附 `note` 说明原因）；物理删除仅限管理员 API / Web UI。
 - 两个工具同样不需要简报令牌，修改均记入审计日志（`todo.create` / `todo.update` / `todo.note` / `todo.delete`）。`Instructions` 的项目概览行会在存在未完成待办时附带计数（如 `storefront (3 todos)`）。

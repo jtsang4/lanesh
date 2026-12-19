@@ -144,7 +144,7 @@ Cursor：添加到全局的 `~/.cursor/mcp.json`。Web 管理界面会为上述�
 
 工具返回的结果都是精简纯文本，并控制在 token 预算以内。凡是 Lanesh 省略的内容（过长输出、庞大的 skill 文件树、文件剩余部分）都会在原处标明并给出继续读取的方式；每条结果都以 `[lanesh] end of result` 结尾，方便 Agent 判断输出是否被客户端截断。
 
-每个操作具体机器的工具都需要携带该机器的简报令牌（由 `describe_machine` 返回的短字符串，形如 `build-box:k3f9q2ab`；`transfer` 涉及本机时可省略本机令牌）。缺少已知令牌时，操作不会执行，直接返回该机器的完整简报和当前令牌；当 Agent 持有已知历史令牌且后台仅发生无关 skill 变更时，调用会正常放行并在结果开头附带新令牌与精简变更提示，只有显式指向已变动 skill 的调用才会被以精简 diff 拦截。
+执行命令与 skill 工具（`exec`、`read_skill` 以及带 `skill` 的 `grep`）使用机器的**简报令牌（briefing token）**（由 `describe_machine` 返回的短字符串，形如 `build-box:k3f9q2ab`）；纯文件操作（`read_file`、`edit_file`、`list_dir`、普通路径 `grep`、`transfer`）只需指定机器名即可直接调用。省略或传递未知令牌时，操作不会执行，直接一步返回该机器的完整简报和当前令牌；当 Agent 持有已知历史令牌且后台仅发生无关 skill 变更时，调用会正常放行并在结果开头附带新令牌与精简变更提示，只有显式指向已变动 skill 的调用才会被以精简 diff 拦截。
 
 ## 客户端 CLI
 

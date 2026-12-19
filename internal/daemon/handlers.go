@@ -224,7 +224,7 @@ func (d *Daemon) dispatch(ctx context.Context, c *laneConn, method string, raw j
 			return nil, err
 		}
 		d.audit.write("file.grep", map[string]any{"lane": c.lane.LaneID, "path": path})
-		return files.Grep(path, p)
+		return files.Grep(ctx, path, p)
 
 	case protocol.MethodStat:
 		p, err := decodeParams[protocol.StatParams](raw)

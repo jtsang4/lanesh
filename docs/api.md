@@ -54,7 +54,7 @@ Cross-origin, cookie-authenticated, state-changing requests are rejected.
 
 ## Projects
 
-A project names where some work lives (`locations`: a machine and a path each) and what an agent should know about it (`context`, free Markdown up to 20 KB). `{project}` is a project ID or name.
+A project names where some work lives (`locations`: a machine and a path each) and what an agent should know about it (`context`, free Markdown up to 40 KB). `{project}` is a project ID or name.
 
 | Method | Path | Description |
 |---|---|---|
@@ -67,7 +67,7 @@ A project names where some work lives (`locations`: a machine and a path each) a
 
 ## Todos
 
-A todo is a lane-numbered work item (`#1`, `#2`, …) optionally linked to a project, with a Markdown body (up to 20 KB), last-10 title/body revision snapshots, and append-only progress notes (up to 4 KB each). `{todo}` is a todo number (e.g. `12`) or ID (`tdo_…`).
+A todo is a lane-numbered work item (`#1`, `#2`, …) optionally linked to a project, with a Markdown body (up to 40 KB), last-10 title/body revision snapshots, and append-only progress notes (up to 12 KB each). `{todo}` is a todo number (e.g. `12`) or ID (`tdo_…`).
 
 | Method | Path | Description |
 |---|---|---|
