@@ -52,9 +52,8 @@ func TestExecCapturesOutputAndExitCode(t *testing.T) {
 }
 
 func TestLongJobContinuesInBackgroundAndCanBeKilled(t *testing.T) {
-	var mu sync.Mutex
-	var exited []protocol.JobExitedEvent
-	m := NewManager(Options{OnExit: func(e protocol.JobExitedEvent) { mu.Lock(); exited = append(exited, e); mu.Unlock() }})
+	exited := make(chan protocol.JobExitedEvent, 1)
+	m := NewManager(Options{OnExit: func(e protocol.JobExitedEvent) { exited <- e }})
 	_, _, _, sleep, _ := cmds()
 
 	st, err := m.Start(context.Background(), protocol.ExecParams{Command: sleep, TimeoutMS: 300, Owner: "k1"}, "")
@@ -79,10 +78,14 @@ func TestLongJobContinuesInBackgroundAndCanBeKilled(t *testing.T) {
 	if killed.Status != protocol.JobKilled || time.Since(start) > 6*time.Second {
 		t.Fatalf("killed = %+v", killed)
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(exited) != 1 || exited[0].Status != protocol.JobKilled {
-		t.Fatalf("exited = %+v", exited)
+	// OnExit runs after close(j.done) so Kill never blocks on exit reporting.
+	select {
+	case ev := <-exited:
+		if ev.JobID != st.JobID || ev.Status != protocol.JobKilled {
+			t.Fatalf("exited = %+v", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for OnExit")
 	}
 }
 
