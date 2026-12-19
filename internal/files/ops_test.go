@@ -228,13 +228,13 @@ func TestListDirAndGrep(t *testing.T) {
 		t.Fatal(err)
 	}
 	info, _ := os.Stat(dir)
-	grGo, err := grepGo(context.Background(), dir, info, regexp.MustCompile("(?i)world"), globs, 100)
+	grGo, err := grepGo(context.Background(), "", dir, info, regexp.MustCompile("(?i)world"), globs, 100)
 	if err != nil || len(grGo.Matches) != 1 || grGo.Matches[0].Path != "src/main.go" {
 		t.Fatalf("grepGo exclude glob = %+v, %v", grGo, err)
 	}
 	cancelCtx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := grepGo(cancelCtx, dir, info, regexp.MustCompile("world"), GlobFilter{}, 100); !errors.Is(err, context.Canceled) {
+	if _, err := grepGo(cancelCtx, "", dir, info, regexp.MustCompile("world"), GlobFilter{}, 100); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled grepGo err = %v", err)
 	}
 
@@ -292,5 +292,16 @@ func TestListDirAndGrep(t *testing.T) {
 	grCRLF, err := Grep(context.Background(), dir, protocol.FileGrepParams{Pattern: `endworld$`, Regex: true, Glob: "crlf.txt"})
 	if err != nil || len(grCRLF.Matches) != 1 || grCRLF.Matches[0].Line != 2 {
 		t.Fatalf("CRLF $ regex mismatch: %+v, %v", grCRLF, err)
+	}
+
+	// Single-line file exactly at maxGrepFileSize (2 MiB) must not silently drop matches.
+	singleLine := strings.Repeat("a", maxGrepFileSize-len("NEEDLE")-1) + "NEEDLE\n"
+	singlePath := filepath.Join(dir, "bigline.txt")
+	if err := os.WriteFile(singlePath, []byte(singleLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	grBig, err := GrepWalk(context.Background(), "", singlePath, protocol.FileGrepParams{Pattern: "NEEDLE"})
+	if err != nil || len(grBig.Matches) != 1 || grBig.Matches[0].Path != "bigline.txt" || grBig.Matches[0].Line != 1 || len(grBig.Skipped) != 0 {
+		t.Fatalf("2 MiB single-line grep mismatch: matches=%d skipped=%v err=%v", len(grBig.Matches), grBig.Skipped, err)
 	}
 }

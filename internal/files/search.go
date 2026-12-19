@@ -187,30 +187,10 @@ func (f GlobFilter) MatchFile(relSlash string) bool {
 // When ripgrep (rg) is available on PATH it is used for speed and .gitignore
 // awareness, falling back cleanly to a pure-Go walk otherwise.
 func Grep(ctx context.Context, target string, p protocol.FileGrepParams) (protocol.FileGrepResult, error) {
-	if p.Pattern == "" {
-		return protocol.FileGrepResult{}, errors.New("pattern is empty")
-	}
-	expr := p.Pattern
-	if !p.Regex {
-		expr = regexp.QuoteMeta(expr)
-	}
-	if p.IgnoreCase {
-		expr = "(?i)" + expr
-	}
-	re, err := regexp.Compile(expr)
-	if err != nil {
-		return protocol.FileGrepResult{}, fmt.Errorf("invalid pattern: %w", err)
-	}
-	globs, err := ParseGlobs(p.Glob)
+	re, globs, limit, err := compileGrep(p)
 	if err != nil {
 		return protocol.FileGrepResult{}, err
 	}
-	limit := p.MaxMatches
-	if limit <= 0 {
-		limit = DefaultGrepMatches
-	}
-	limit = min(limit, MaxGrepMatches)
-
 	info, err := os.Stat(target)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -228,7 +208,52 @@ func Grep(ctx context.Context, target string, p protocol.FileGrepParams) (protoc
 			}
 		}
 	}
-	return grepGo(ctx, target, info, re, globs, limit)
+	return grepGo(ctx, "", target, info, re, globs, limit)
+}
+
+// GrepWalk searches UTF-8 text files under start (a file or directory) using
+// the pure-Go walker. Match paths and glob filters are evaluated relative to
+// root when provided; otherwise directory walks use start and single files use
+// their base name.
+func GrepWalk(ctx context.Context, root, start string, p protocol.FileGrepParams) (protocol.FileGrepResult, error) {
+	re, globs, limit, err := compileGrep(p)
+	if err != nil {
+		return protocol.FileGrepResult{}, err
+	}
+	info, err := os.Stat(start)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return protocol.FileGrepResult{}, fmt.Errorf("%s: %w", start, ErrNotFound)
+		}
+		return protocol.FileGrepResult{}, err
+	}
+	return grepGo(ctx, root, start, info, re, globs, limit)
+}
+
+func compileGrep(p protocol.FileGrepParams) (*regexp.Regexp, GlobFilter, int, error) {
+	if p.Pattern == "" {
+		return nil, GlobFilter{}, 0, errors.New("pattern is empty")
+	}
+	expr := p.Pattern
+	if !p.Regex {
+		expr = regexp.QuoteMeta(expr)
+	}
+	if p.IgnoreCase {
+		expr = "(?i)" + expr
+	}
+	re, err := regexp.Compile(expr)
+	if err != nil {
+		return nil, GlobFilter{}, 0, fmt.Errorf("invalid pattern: %w", err)
+	}
+	globs, err := ParseGlobs(p.Glob)
+	if err != nil {
+		return nil, GlobFilter{}, 0, err
+	}
+	limit := p.MaxMatches
+	if limit <= 0 {
+		limit = DefaultGrepMatches
+	}
+	return re, globs, min(limit, MaxGrepMatches), nil
 }
 
 func grepRipgrep(ctx context.Context, rgPath, target string, p protocol.FileGrepParams, globs GlobFilter, limit int) (protocol.FileGrepResult, bool, error) {
@@ -385,7 +410,7 @@ func grepRipgrep(ctx context.Context, rgPath, target string, p protocol.FileGrep
 	return res, true, nil
 }
 
-func grepGo(ctx context.Context, target string, info fs.FileInfo, re *regexp.Regexp, globs GlobFilter, limit int) (protocol.FileGrepResult, error) {
+func grepGo(ctx context.Context, root, target string, info fs.FileInfo, re *regexp.Regexp, globs GlobFilter, limit int) (protocol.FileGrepResult, error) {
 	res := protocol.FileGrepResult{Path: target, Matches: []protocol.GrepMatch{}}
 	grepOne := func(fullPath, displayPath string, size int64) error {
 		if err := ctx.Err(); err != nil {
@@ -408,7 +433,8 @@ func grepGo(ctx context.Context, target string, info fs.FileInfo, re *regexp.Reg
 		res.FilesSearched++
 		matched := false
 		sc := bufio.NewScanner(bytes.NewReader(data))
-		sc.Buffer(make([]byte, 64<<10), maxGrepFileSize)
+		// Allow a single line occupying the full maxGrepFileSize file.
+		sc.Buffer(make([]byte, 64<<10), maxGrepFileSize+1)
 		for n := 1; sc.Scan(); n++ {
 			line := sc.Text()
 			if !re.MatchString(line) {
@@ -426,34 +452,63 @@ func grepGo(ctx context.Context, target string, info fs.FileInfo, re *regexp.Reg
 				Path: displayPath, Line: n, Text: clipRunes(strings.TrimRight(line, "\r"), maxGrepLineRunes),
 			})
 		}
+		if err := sc.Err(); err != nil {
+			if errors.Is(err, bufio.ErrTooLong) {
+				res.Skipped = append(res.Skipped, displayPath+" (line too long)")
+				return nil
+			}
+			return err
+		}
 		return nil
 	}
 
 	if !info.IsDir() {
-		if err := grepOne(target, filepath.Base(target), info.Size()); err != nil && !errors.Is(err, filepath.SkipAll) {
+		displayPath := filepath.Base(target)
+		if root != "" {
+			matchRoot := root
+			if rr, err := filepath.EvalSymlinks(root); err == nil {
+				matchRoot = rr
+			}
+			absTarget := target
+			if rt, err := filepath.EvalSymlinks(target); err == nil {
+				absTarget = rt
+			}
+			if rel, err := filepath.Rel(matchRoot, absTarget); err == nil && filepath.IsLocal(rel) {
+				displayPath = filepath.ToSlash(rel)
+			}
+		}
+		if err := grepOne(target, displayPath, info.Size()); err != nil && !errors.Is(err, filepath.SkipAll) {
 			return protocol.FileGrepResult{}, err
 		}
 		return res, nil
 	}
 
-	root, err := filepath.EvalSymlinks(target)
+	walkStart, err := filepath.EvalSymlinks(target)
 	if err != nil {
-		root = target
+		walkStart = target
 	}
-	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	matchRoot := walkStart
+	if root != "" {
+		if rr, err := filepath.EvalSymlinks(root); err == nil {
+			matchRoot = rr
+		} else {
+			matchRoot = root
+		}
+	}
+	walkErr := filepath.WalkDir(walkStart, func(path string, d fs.DirEntry, err error) error {
 		if cerr := ctx.Err(); cerr != nil {
 			return cerr
 		}
 		if err != nil {
 			return nil
 		}
-		rel, rerr := filepath.Rel(root, path)
+		rel, rerr := filepath.Rel(matchRoot, path)
 		if rerr != nil {
 			return nil
 		}
 		relSlash := filepath.ToSlash(rel)
 		if d.IsDir() {
-			if path != root && (skipDirs[d.Name()] || !globs.MatchDir(relSlash)) {
+			if path != walkStart && (skipDirs[d.Name()] || !globs.MatchDir(relSlash)) {
 				return filepath.SkipDir
 			}
 			return nil

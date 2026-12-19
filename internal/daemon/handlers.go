@@ -101,7 +101,7 @@ func (d *Daemon) dispatch(ctx context.Context, c *laneConn, method string, raw j
 		if err != nil {
 			return nil, err
 		}
-		return skills.Grep(d.skillIndex(), p)
+		return skills.Grep(ctx, d.skillIndex(), p)
 
 	case protocol.MethodExecStart:
 		p, err := decodeParams[protocol.ExecParams](raw)

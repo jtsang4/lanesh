@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/jtsang4/lanesh/internal/protocol"
 )
@@ -234,5 +235,30 @@ func TestSliceTextUTF8AndNewlines(t *testing.T) {
 	chunk3, start3, end3 := sliceText("你好", 0, 1)
 	if start3 != 0 || end3 != 3 || chunk3 != "你" {
 		t.Fatalf("tiny maxBytes: chunk=%q start=%d end=%d", chunk3, start3, end3)
+	}
+}
+
+func TestTruncateUTF8(t *testing.T) {
+	cases := []struct {
+		s    string
+		n    int
+		want string
+	}{
+		{"abc", 3, "abc"},
+		{"abcdef", 3, "abc…"},
+		{"汉字测试", 5, "汉…"},
+		{"汉字", 2, "…"},
+		{"汉字", 0, "…"},
+		{"a汉b", 3, "a…"},
+		{"a汉b", 4, "a汉…"},
+	}
+	for _, tc := range cases {
+		got := truncate(tc.s, tc.n)
+		if got != tc.want || !utf8.ValidString(got) {
+			t.Errorf("truncate(%q, %d) = %q (valid=%v), want %q", tc.s, tc.n, got, utf8.ValidString(got), tc.want)
+		}
+		if prefix, ok := strings.CutSuffix(got, "…"); ok && len(prefix) > tc.n {
+			t.Errorf("truncate(%q, %d) prefix exceeds byte budget: %d", tc.s, tc.n, len(prefix))
+		}
 	}
 }

@@ -243,10 +243,7 @@ func newSkillsCmd() *cobra.Command {
 				if !it.Online {
 					m += " (offline)"
 				}
-				desc := it.Description
-				if len(desc) > 80 {
-					desc = desc[:79] + "…"
-				}
+				desc := ellipsis(it.Description, 79)
 				rows = append(rows, []string{it.Name, m, desc})
 			}
 			table(cmd.OutOrStdout(), "SKILL\tMACHINE\tDESCRIPTION", rows)
@@ -553,10 +550,7 @@ func newJobsCmd() *cobra.Command {
 				if j.Status == protocol.JobExited && j.ExitCode != nil {
 					state = fmt.Sprintf("exited(%d)", *j.ExitCode)
 				}
-				cmdLine := strings.Join(strings.Fields(j.Command), " ")
-				if len(cmdLine) > 80 {
-					cmdLine = cmdLine[:79] + "…"
-				}
+				cmdLine := ellipsis(strings.Join(strings.Fields(j.Command), " "), 79)
 				dur := (time.Duration(j.DurationMS) * time.Millisecond).Round(100 * time.Millisecond)
 				rows = append(rows, []string{j.JobID, state, dur.String(), cmdLine})
 			}
@@ -1183,10 +1177,7 @@ func newProjectCmd() *cobra.Command {
 			}
 			rows := make([][]string, 0, len(ps))
 			for _, p := range ps {
-				sum := p.Summary
-				if len(sum) > 70 {
-					sum = sum[:69] + "…"
-				}
+				sum := ellipsis(p.Summary, 69)
 				rows = append(rows, []string{p.Name, fmt.Sprintf("r%d", p.Revision), fmt.Sprint(len(p.Locations)), sum})
 			}
 			table(cmd.OutOrStdout(), "NAME\tREV\tLOCATIONS\tSUMMARY", rows)

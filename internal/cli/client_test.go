@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jtsang4/lanesh/internal/daemon"
 	"github.com/jtsang4/lanesh/internal/server"
@@ -379,5 +380,25 @@ func TestConsumerCLIEndToEnd(t *testing.T) {
 	}
 	if _, _, err = runCLI(t, clientHome, "", "machines"); err == nil {
 		t.Fatal("machines after disconnect must fail")
+	}
+}
+
+func TestEllipsisUTF8(t *testing.T) {
+	cases := []struct {
+		s    string
+		n    int
+		want string
+	}{
+		{"short", 10, "short"},
+		{"abcdef", 3, "abc…"},
+		{"你好", 2, "你好"},
+		{"你好世界", 2, "你好…"},
+		{strings.Repeat("汉", 80), 79, strings.Repeat("汉", 79) + "…"},
+	}
+	for _, tc := range cases {
+		got := ellipsis(tc.s, tc.n)
+		if got != tc.want || !utf8.ValidString(got) {
+			t.Errorf("ellipsis(%q, %d) = %q (valid=%v), want %q", tc.s, tc.n, got, utf8.ValidString(got), tc.want)
+		}
 	}
 }

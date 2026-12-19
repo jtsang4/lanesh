@@ -1,6 +1,8 @@
 package skills
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,7 +24,8 @@ func TestGrep(t *testing.T) {
 	})
 	idx := Scan(srcs)
 
-	res, err := Grep(idx, protocol.SkillGrepParams{Skill: "g", Pattern: "token", IgnoreCase: true})
+	ctx := context.Background()
+	res, err := Grep(ctx, idx, protocol.SkillGrepParams{Skill: "g", Pattern: "token", IgnoreCase: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +37,7 @@ func TestGrep(t *testing.T) {
 		t.Fatalf("matches = %+v", res.Matches)
 	}
 	for _, m := range res.Matches {
-		if m.Path == "long.txt" && (!strings.HasSuffix(m.Text, "…") || len([]rune(m.Text)) != maxGrepLineRunes+1) {
+		if m.Path == "long.txt" && (!strings.HasSuffix(m.Text, "…") || len([]rune(m.Text)) != 241) {
 			t.Fatalf("long lines must be clipped: %q", m.Text)
 		}
 	}
@@ -42,24 +45,32 @@ func TestGrep(t *testing.T) {
 		t.Fatalf("files matched = %d", res.FilesMatched)
 	}
 
-	// Case, path scope, regex and limits.
-	if res, _ := Grep(idx, protocol.SkillGrepParams{Skill: "g", Pattern: "API", Path: "references/"}); len(res.Matches) != 1 {
+	// Case, path scope, single-file path scope, regex, limits, and cancellation.
+	if res, _ := Grep(ctx, idx, protocol.SkillGrepParams{Skill: "g", Pattern: "API", Path: "references/"}); len(res.Matches) != 1 || res.Matches[0].Path != "references/api.md" {
 		t.Fatalf("case-sensitive scoped: %+v", res.Matches)
 	}
-	if res, _ := Grep(idx, protocol.SkillGrepParams{Skill: "g", Pattern: `^(Intro|Use)\b`, Regex: true}); len(res.Matches) != 2 {
+	if res, _ := Grep(ctx, idx, protocol.SkillGrepParams{Skill: "g", Pattern: "API", Path: "references/api.md"}); len(res.Matches) != 1 || res.Matches[0].Path != "references/api.md" {
+		t.Fatalf("single-file scoped: %+v", res.Matches)
+	}
+	if res, _ := Grep(ctx, idx, protocol.SkillGrepParams{Skill: "g", Pattern: `^(Intro|Use)\b`, Regex: true}); len(res.Matches) != 2 {
 		t.Fatalf("regex: %+v", res.Matches)
 	}
-	if res, _ := Grep(idx, protocol.SkillGrepParams{Skill: "g", Pattern: "e", MaxMatches: 2}); len(res.Matches) != 2 || !res.Truncated {
+	if res, _ := Grep(ctx, idx, protocol.SkillGrepParams{Skill: "g", Pattern: "e", MaxMatches: 2}); len(res.Matches) != 2 || !res.Truncated {
 		t.Fatalf("limit: %d truncated=%v", len(res.Matches), res.Truncated)
 	}
-	if res, _ := Grep(idx, protocol.SkillGrepParams{Skill: "g", Pattern: "the", Path: "./references/../references", IgnoreCase: true, MaxMatches: 1}); len(res.Matches) != 1 || res.FilesMatched != 1 {
+	if res, _ := Grep(ctx, idx, protocol.SkillGrepParams{Skill: "g", Pattern: "the", Path: "./references/../references", IgnoreCase: true, MaxMatches: 1}); len(res.Matches) != 1 || res.FilesMatched != 1 {
 		t.Fatalf("files matched at the limit: %d matches in %d files", len(res.Matches), res.FilesMatched)
 	}
-	if _, err := Grep(idx, protocol.SkillGrepParams{Skill: "g", Pattern: "x", Path: "../.."}); err == nil {
+	if _, err := Grep(ctx, idx, protocol.SkillGrepParams{Skill: "g", Pattern: "x", Path: "../.."}); err == nil {
 		t.Fatal("paths outside the skill must be rejected")
 	}
-	if _, err := Grep(idx, protocol.SkillGrepParams{Skill: "g", Pattern: "(", Regex: true}); err == nil {
+	if _, err := Grep(ctx, idx, protocol.SkillGrepParams{Skill: "g", Pattern: "(", Regex: true}); err == nil {
 		t.Fatal("invalid regex must be an error")
+	}
+	cancelCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := Grep(cancelCtx, idx, protocol.SkillGrepParams{Skill: "g", Pattern: "token"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled skill grep err = %v, want context.Canceled", err)
 	}
 }
 

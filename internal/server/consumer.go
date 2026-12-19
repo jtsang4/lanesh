@@ -156,11 +156,7 @@ func (s *Server) consumerMachine(w http.ResponseWriter, r *http.Request, ref str
 func (s *Server) cAudit(ctx context.Context, c consumerAuth, action, machineID string, detail map[string]any, err error) {
 	result := "ok"
 	if err != nil {
-		msg := err.Error()
-		if len(msg) > 300 {
-			msg = msg[:300] + "…"
-		}
-		result = "error: " + msg
+		result = "error: " + truncate(err.Error(), 300)
 	}
 	s.audit(ctx, store.AuditEntry{
 		LaneID: c.laneID, Actor: c.keyID, Action: action, MachineID: machineID, Detail: detail, Result: result,
@@ -302,10 +298,7 @@ func (s *Server) cExec(w http.ResponseWriter, r *http.Request) {
 	p.Owner = c.keyID
 	var st protocol.JobStatus
 	err := s.call(r.Context(), c.laneID, m.ID, protocol.MethodExecStart, p, &st)
-	cmdLog := p.Command
-	if len(cmdLog) > 1000 {
-		cmdLog = cmdLog[:1000] + "…"
-	}
+	cmdLog := truncate(p.Command, 1000)
 	detail := map[string]any{"command": cmdLog, "cwd": p.Cwd, "skill": p.Skill}
 	if err == nil {
 		detail["job_id"], detail["status"] = st.JobID, st.Status
