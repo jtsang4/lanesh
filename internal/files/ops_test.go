@@ -305,3 +305,103 @@ func TestListDirAndGrep(t *testing.T) {
 		t.Fatalf("2 MiB single-line grep mismatch: matches=%d skipped=%v err=%v", len(grBig.Matches), grBig.Skipped, err)
 	}
 }
+
+func TestTextPatch(t *testing.T) {
+	t.Run("validate", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			patch   TextPatch
+			wantErr string
+		}{
+			{"empty", TextPatch{}, ""},
+			{"full only", TextPatch{Full: "x"}, ""},
+			{"old/new only", TextPatch{OldText: "a", NewText: "b"}, ""},
+			{"append only", TextPatch{NewText: "b"}, ""},
+			{"edits only", TextPatch{Edits: []protocol.FileEditOp{{OldText: "a", NewText: "b"}}}, ""},
+			{"full with old_text", TextPatch{Full: "x", OldText: "a"}, "use body, or old_text/new_text/edits, not both"},
+			{"full with new_text", TextPatch{Full: "x", NewText: "b"}, "use body, or old_text/new_text/edits, not both"},
+			{"full with edits", TextPatch{Full: "x", Edits: []protocol.FileEditOp{{OldText: "a", NewText: "b"}}}, "use body, or old_text/new_text/edits, not both"},
+			{"edits with old_text", TextPatch{Edits: []protocol.FileEditOp{{OldText: "a", NewText: "b"}}, OldText: "a"}, "use old_text/new_text, or edits, not both"},
+			{"edits with new_text", TextPatch{Edits: []protocol.FileEditOp{{OldText: "a", NewText: "b"}}, NewText: "b"}, "use old_text/new_text, or edits, not both"},
+		}
+		for _, tc := range cases {
+			err := tc.patch.Validate("body")
+			if tc.wantErr == "" && err != nil {
+				t.Errorf("%s: unexpected error %v", tc.name, err)
+			}
+			if tc.wantErr != "" && (err == nil || err.Error() != tc.wantErr) {
+				t.Errorf("%s: err = %v, want %q", tc.name, err, tc.wantErr)
+			}
+		}
+	})
+
+	t.Run("mode and helpers", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			patch   TextPatch
+			mode    TextPatchMode
+			hasRepl bool
+			initial string
+		}{
+			{"none", TextPatch{}, TextPatchNone, false, ""},
+			{"replace", TextPatch{Full: "all"}, TextPatchReplace, false, "all"},
+			{"old edit", TextPatch{OldText: "a", NewText: "b"}, TextPatchEdit, true, "b"},
+			{"batch edit", TextPatch{Edits: []protocol.FileEditOp{{OldText: "a", NewText: "b"}}}, TextPatchEdit, true, ""},
+			{"append", TextPatch{NewText: "tail"}, TextPatchAppend, false, "tail"},
+		}
+		for _, tc := range cases {
+			if got := tc.patch.Mode(); got != tc.mode {
+				t.Errorf("%s: Mode = %q, want %q", tc.name, got, tc.mode)
+			}
+			if got := tc.patch.HasReplacement(); got != tc.hasRepl {
+				t.Errorf("%s: HasReplacement = %v, want %v", tc.name, got, tc.hasRepl)
+			}
+			if got := tc.patch.InitialText(); got != tc.initial {
+				t.Errorf("%s: InitialText = %q, want %q", tc.name, got, tc.initial)
+			}
+		}
+	})
+
+	t.Run("apply", func(t *testing.T) {
+		cases := []struct {
+			name      string
+			before    string
+			patch     TextPatch
+			wantAfter string
+			wantMode  TextPatchMode
+			wantErr   string
+		}{
+			{"none", "keep", TextPatch{}, "keep", TextPatchNone, ""},
+			{"replace", "old", TextPatch{Full: "new"}, "new", TextPatchReplace, ""},
+			{"single edit", "a b c", TextPatch{OldText: "b", NewText: "B"}, "a B c", TextPatchEdit, ""},
+			{"single edit missing", "a b c", TextPatch{OldText: "z", NewText: "Z"}, "", TextPatchNone, "old_text occurs 0 times in the body; it must occur exactly once"},
+			{"single edit ambiguous", "a a", TextPatch{OldText: "a", NewText: "A"}, "", TextPatchNone, "old_text occurs 2 times in the body; it must occur exactly once"},
+			{"batch edit", "alpha\nbeta\ngamma\n", TextPatch{Edits: []protocol.FileEditOp{
+				{OldText: "alpha", NewText: "ALPHA"},
+				{OldText: "gamma", NewText: "GAMMA"},
+			}}, "ALPHA\nbeta\nGAMMA\n", TextPatchEdit, ""},
+			{"batch edit error", "alpha\nbeta\n", TextPatch{Edits: []protocol.FileEditOp{
+				{OldText: "alpha", NewText: "ALPHA"},
+				{OldText: "missing", NewText: "x"},
+			}}, "", TextPatchNone, "edit 2: old_text occurs 0 times in the body; it must occur exactly once"},
+			{"append to empty", "", TextPatch{NewText: "first"}, "first", TextPatchAppend, ""},
+			{"append adds newline", "first", TextPatch{NewText: "second"}, "first\nsecond", TextPatchAppend, ""},
+			{"append keeps trailing newline", "first\n", TextPatch{NewText: "second"}, "first\nsecond", TextPatchAppend, ""},
+		}
+		for _, tc := range cases {
+			after, mode, err := tc.patch.Apply(tc.before, "the body")
+			if tc.wantErr != "" {
+				if err == nil || err.Error() != tc.wantErr {
+					t.Errorf("%s: err = %v, want %q", tc.name, err, tc.wantErr)
+				}
+				if after != "" || mode != TextPatchNone {
+					t.Errorf("%s: on error got (%q, %q), want (\"\", \"\")", tc.name, after, mode)
+				}
+				continue
+			}
+			if err != nil || after != tc.wantAfter || mode != tc.wantMode {
+				t.Errorf("%s: got (%q, %q, %v), want (%q, %q, nil)", tc.name, after, mode, err, tc.wantAfter, tc.wantMode)
+			}
+		}
+	})
+}

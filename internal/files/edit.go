@@ -18,6 +18,89 @@ const (
 	maxLCSProduct   = 400_000
 )
 
+// TextPatchMode describes how a TextPatch changes a document.
+type TextPatchMode string
+
+// TextPatchMode values.
+const (
+	TextPatchNone    TextPatchMode = ""
+	TextPatchReplace TextPatchMode = "replaced"
+	TextPatchEdit    TextPatchMode = "edited"
+	TextPatchAppend  TextPatchMode = "appended"
+)
+
+// TextPatch represents a full replacement, single unique replacement, atomic
+// batch edit, or append on a Markdown text field.
+type TextPatch struct {
+	Full    string
+	OldText string
+	NewText string
+	Edits   []protocol.FileEditOp
+}
+
+// Validate checks that mutually exclusive patch fields are not combined.
+func (p TextPatch) Validate(fullField string) error {
+	hasTextEdit := p.OldText != "" || p.NewText != "" || len(p.Edits) > 0
+	if p.Full != "" && hasTextEdit {
+		return fmt.Errorf("use %s, or old_text/new_text/edits, not both", fullField)
+	}
+	if len(p.Edits) > 0 && (p.OldText != "" || p.NewText != "") {
+		return errors.New("use old_text/new_text, or edits, not both")
+	}
+	return nil
+}
+
+// Mode reports which kind of update p describes.
+func (p TextPatch) Mode() TextPatchMode {
+	switch {
+	case p.Full != "":
+		return TextPatchReplace
+	case len(p.Edits) > 0 || p.OldText != "":
+		return TextPatchEdit
+	case p.NewText != "":
+		return TextPatchAppend
+	default:
+		return TextPatchNone
+	}
+}
+
+// HasReplacement reports whether p replaces existing text (via OldText or Edits).
+func (p TextPatch) HasReplacement() bool {
+	return p.OldText != "" || len(p.Edits) > 0
+}
+
+// InitialText returns the initial content when creating a document with p.
+func (p TextPatch) InitialText() string {
+	return p.Full + p.NewText
+}
+
+// Apply applies p to before and returns the updated text and operation mode.
+func (p TextPatch) Apply(before, target string) (after string, mode TextPatchMode, err error) {
+	switch {
+	case p.Full != "":
+		return p.Full, TextPatchReplace, nil
+	case len(p.Edits) > 0:
+		after, err = ApplyEdits(before, p.Edits, target)
+		if err != nil {
+			return "", TextPatchNone, err
+		}
+		return after, TextPatchEdit, nil
+	case p.OldText != "":
+		n := strings.Count(before, p.OldText)
+		if n != 1 {
+			return "", TextPatchNone, fmt.Errorf("old_text occurs %d times in %s; it must occur exactly once", n, target)
+		}
+		return strings.Replace(before, p.OldText, p.NewText, 1), TextPatchEdit, nil
+	case p.NewText != "":
+		if before != "" && !strings.HasSuffix(before, "\n") {
+			before += "\n"
+		}
+		return before + p.NewText, TextPatchAppend, nil
+	default:
+		return before, TextPatchNone, nil
+	}
+}
+
 // ApplyEdits applies ordered unique substring replacements to before,
 // returning the resulting text or an error without partial changes.
 func ApplyEdits(before string, edits []protocol.FileEditOp, target string) (string, error) {
