@@ -1,17 +1,14 @@
 package server
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"slices"
 	"strings"
 
-	"github.com/jtsang4/lanesh/internal/files"
 	"github.com/jtsang4/lanesh/internal/mcp"
 	"github.com/jtsang4/lanesh/internal/protocol"
 	"github.com/jtsang4/lanesh/internal/store"
@@ -567,131 +564,13 @@ func (s *Server) cUpdateProject(w http.ResponseWriter, r *http.Request) {
 	if !decodeConsumer(w, r, &in) {
 		return
 	}
-	if strings.TrimSpace(in.Project) == "" {
-		writeError(w, http.StatusBadRequest, "project is required")
+	res, err := s.applyProjectUpdate(r.Context(), c.laneID, c.keyID, in)
+	if !s.projectErr(w, err) {
 		return
 	}
-	hasTextEdit := in.OldText != "" || in.NewText != "" || len(in.Edits) > 0
-	if in.Context != "" && hasTextEdit {
-		writeError(w, http.StatusBadRequest, "use context, or old_text/new_text/edits, not both")
-		return
+	status := http.StatusOK
+	if res.Before == nil {
+		status = http.StatusCreated
 	}
-	if len(in.Edits) > 0 && (in.OldText != "" || in.NewText != "") {
-		writeError(w, http.StatusBadRequest, "use old_text/new_text, or edits, not both")
-		return
-	}
-	add := make([]store.Location, 0, len(in.AddLocations))
-	for _, l := range in.AddLocations {
-		m, err := s.resolveMachine(r.Context(), c.laneID, l.Machine)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "%v", err)
-			return
-		}
-		p := strings.TrimSpace(l.Path)
-		if p == "" {
-			writeError(w, http.StatusBadRequest, "location path is required")
-			return
-		}
-		add = append(add, store.Location{MachineID: m.ID, Path: p})
-	}
-
-	if in.Create {
-		if in.OldText != "" || len(in.Edits) > 0 {
-			writeError(w, http.StatusBadRequest, "a new project has no text to replace; give its context")
-			return
-		}
-		p := store.Project{Name: in.Project, Context: in.Context + in.NewText, Locations: add}
-		if in.Rename != "" {
-			p.Name = in.Rename
-		}
-		created, err := s.store.CreateProject(r.Context(), c.laneID, p, c.keyID)
-		s.cAudit(r.Context(), c, "project.create", "", map[string]any{"name": cmp.Or(created.Name, strings.TrimSpace(p.Name)), "revision": created.Revision}, err)
-		if !s.projectErr(w, err) {
-			return
-		}
-		writeJSON(w, http.StatusCreated, s.projectView(r.Context(), created))
-		return
-	}
-
-	var names map[string]string
-	if len(in.RemoveLocations) > 0 {
-		cur, err := s.store.GetProject(r.Context(), c.laneID, in.Project)
-		if !s.projectErr(w, err) {
-			return
-		}
-		ids := make([]string, len(cur.Locations))
-		for i, l := range cur.Locations {
-			ids[i] = l.MachineID
-		}
-		names, _ = s.store.MachineNames(r.Context(), c.laneID, ids)
-	}
-	var changed []string
-	before := 0
-	p, err := s.store.UpdateProject(r.Context(), c.laneID, in.Project, in.Revision, c.keyID, func(p *store.Project) error {
-		before = p.Revision
-		changed = changed[:0]
-		if in.Rename != "" && strings.TrimSpace(in.Rename) != p.Name {
-			p.Name = in.Rename
-			changed = append(changed, "renamed")
-		}
-		switch {
-		case in.Context != "":
-			if in.Revision <= 0 {
-				return fmt.Errorf("replacing the whole context needs revision (now %d), or use old_text/new_text/edits", p.Revision)
-			}
-			p.Context = in.Context
-			changed = append(changed, "context replaced")
-		case len(in.Edits) > 0:
-			nextCtx, err := files.ApplyEdits(p.Context, in.Edits, "the context")
-			if err != nil {
-				return err
-			}
-			if nextCtx != p.Context {
-				p.Context = nextCtx
-				changed = append(changed, "context edited")
-			}
-		case in.OldText != "":
-			n := strings.Count(p.Context, in.OldText)
-			if n != 1 {
-				return fmt.Errorf("old_text occurs %d times in the context; it must occur exactly once", n)
-			}
-			p.Context = strings.Replace(p.Context, in.OldText, in.NewText, 1)
-			changed = append(changed, "context edited")
-		case in.NewText != "":
-			if p.Context != "" && !strings.HasSuffix(p.Context, "\n") {
-				p.Context += "\n"
-			}
-			p.Context += in.NewText
-			changed = append(changed, "context appended")
-		}
-		for _, rem := range in.RemoveLocations {
-			path := strings.TrimSpace(rem.Path)
-			idx := slices.IndexFunc(p.Locations, func(l store.Location) bool {
-				return l.Path == path && (l.MachineID == rem.Machine || strings.EqualFold(names[l.MachineID], rem.Machine))
-			})
-			if idx < 0 {
-				return fmt.Errorf("the project has no location %s %s", rem.Machine, path)
-			}
-			p.Locations = slices.Delete(p.Locations, idx, idx+1)
-			changed = append(changed, "location removed")
-		}
-		for _, a := range add {
-			if !slices.Contains(p.Locations, a) {
-				p.Locations = append(p.Locations, a)
-				changed = append(changed, "location added")
-			}
-		}
-		return p.Validate()
-	})
-	if err != nil {
-		s.cAudit(r.Context(), c, "project.update", "", map[string]any{"name": cmp.Or(p.Name, in.Project), "revision": p.Revision}, err)
-		if !s.projectErr(w, err) {
-			return
-		}
-		return
-	}
-	if p.Revision != before {
-		s.cAudit(r.Context(), c, "project.update", "", map[string]any{"name": p.Name, "revision": p.Revision, "changes": strings.Join(changed, ", ")}, nil)
-	}
-	writeJSON(w, http.StatusOK, s.projectView(r.Context(), p))
+	writeJSON(w, status, s.projectView(r.Context(), res.Project))
 }

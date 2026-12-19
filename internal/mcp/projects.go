@@ -1,11 +1,9 @@
 package mcp
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/jtsang4/lanesh/internal/files"
@@ -25,16 +23,21 @@ type LocationView struct {
 	Note        string             `json:"note,omitempty"`
 }
 
+// ProjectUpdateResult describes the outcome of applying an UpdateProjectInput.
+// Before is nil when a new project was created.
+type ProjectUpdateResult struct {
+	Before  *store.Project
+	Project store.Project
+	Changes []string
+}
+
 // Projects is the part of Backend that stores projects.
 type Projects interface {
 	ListProjects(ctx context.Context, laneID string) ([]store.Project, error)
 	GetProject(ctx context.Context, laneID, ref string) (store.Project, error)
-	CreateProject(ctx context.Context, laneID string, p store.Project, actor string) (store.Project, error)
-	UpdateProject(ctx context.Context, laneID, ref string, base int, actor string, change func(*store.Project) error) (store.Project, error)
+	ApplyProjectUpdate(ctx context.Context, laneID, actor string, in UpdateProjectInput) (ProjectUpdateResult, error)
 	// InspectLocations checks each location on its machine, in order.
 	InspectLocations(ctx context.Context, laneID string, locs []store.Location) []LocationView
-	// MachineNames names machines of the lane, including ones that left it.
-	MachineNames(ctx context.Context, laneID string, ids []string) map[string]string
 	// ActorNames maps access key IDs to their display names in one lookup.
 	ActorNames(ctx context.Context, laneID string, actors []string) map[string]string
 }
@@ -291,195 +294,39 @@ type UpdateProjectInput struct {
 }
 
 func (t *Tools) updateProject(ctx context.Context, c caller, in UpdateProjectInput) (*text, error) {
-	if strings.TrimSpace(in.Project) == "" {
-		return nil, errors.New("project is required")
-	}
-	hasTextEdit := in.OldText != "" || in.NewText != "" || len(in.Edits) > 0
-	if in.Context != "" && hasTextEdit {
-		return nil, errors.New("use context, or old_text/new_text/edits, not both")
-	}
-	if len(in.Edits) > 0 && (in.OldText != "" || in.NewText != "") {
-		return nil, errors.New("use old_text/new_text, or edits, not both")
-	}
-	add, err := t.resolveLocations(ctx, c, in.AddLocations)
+	res, err := t.backend.ApplyProjectUpdate(ctx, c.laneID, c.keyID, in)
 	if err != nil {
-		return nil, err
-	}
-	actor := c.keyID
-	var out text
-
-	if in.Create {
-		if in.OldText != "" || len(in.Edits) > 0 {
-			return nil, errors.New("a new project has no text to replace; give its context")
-		}
-		p := store.Project{Name: in.Project, Context: in.Context + in.NewText, Locations: add}
-		if in.Rename != "" {
-			p.Name = in.Rename
-		}
-		created, err := t.backend.CreateProject(ctx, c.laneID, p, actor)
-		t.auditProject(ctx, c, "project.create", cmp.Or(created.Name, strings.TrimSpace(p.Name)), created.Revision, nil, err)
-		if errors.Is(err, store.ErrConflict) {
+		if in.Create && errors.Is(err, store.ErrConflict) {
 			return nil, fmt.Errorf("project %q already exists; read it with get_project and update it without create", in.Project)
 		}
-		if err != nil {
-			return nil, err
-		}
-		out.line("[lanesh] created project %q (revision 1).", created.Name)
-		return &out, nil
-	}
-
-	// Names of the machines the project's locations name, for removals; looked
-	// up first, since the update's callback must not use the store.
-	var names map[string]string
-	if len(in.RemoveLocations) > 0 {
-		cur, err := t.backend.GetProject(ctx, c.laneID, in.Project)
 		if errors.Is(err, store.ErrNotFound) {
 			return nil, t.unknownProject(ctx, c, in.Project)
 		}
-		if err != nil {
-			return nil, err
+		if errors.Is(err, store.ErrStale) {
+			return nil, fmt.Errorf("%w; read it again with get_project and redo your change", err)
 		}
-		ids := make([]string, len(cur.Locations))
-		for i, l := range cur.Locations {
-			ids[i] = l.MachineID
+		var pe *files.TextPatchError
+		if errors.As(err, &pe) {
+			return nil, fmt.Errorf("%w (read it again with get_project)", pe)
 		}
-		names = t.backend.MachineNames(ctx, c.laneID, ids)
-	}
-	var changed []string
-	var beforeCtx, afterCtx string
-	before := 0
-	p, err := t.backend.UpdateProject(ctx, c.laneID, in.Project, in.Revision, actor, func(p *store.Project) error {
-		before = p.Revision
-		beforeCtx = p.Context
-		changed = changed[:0]
-		if in.Rename != "" && strings.TrimSpace(in.Rename) != p.Name {
-			p.Name = in.Rename
-			changed = append(changed, "renamed")
-		}
-		switch {
-		case in.Context != "":
-			if in.Revision <= 0 {
-				return fmt.Errorf("replacing the whole context needs the revision you read (now %d), or use old_text/new_text/edits", p.Revision)
-			}
-			p.Context = in.Context
-			changed = append(changed, "context replaced")
-		case len(in.Edits) > 0:
-			nextCtx, err := files.ApplyEdits(p.Context, in.Edits, "the context")
-			if err != nil {
-				return fmt.Errorf("%w (read it again with get_project)", err)
-			}
-			if nextCtx != p.Context {
-				p.Context = nextCtx
-				changed = append(changed, "context edited")
-			}
-		case in.OldText != "":
-			n := strings.Count(p.Context, in.OldText)
-			if n != 1 {
-				return fmt.Errorf("old_text occurs %d times in the context; it must occur exactly once (read it again with get_project)", n)
-			}
-			p.Context = strings.Replace(p.Context, in.OldText, in.NewText, 1)
-			changed = append(changed, "context edited")
-		case in.NewText != "":
-			if p.Context != "" && !strings.HasSuffix(p.Context, "\n") {
-				p.Context += "\n"
-			}
-			p.Context += in.NewText
-			changed = append(changed, "context appended")
-		}
-		removed, err := removeLocations(p, in.RemoveLocations, names)
-		if err != nil {
-			return err
-		}
-		if removed > 0 {
-			changed = append(changed, plural(removed, "location removed", "locations removed"))
-		}
-		added := 0
-		for _, a := range add {
-			if indexLocation(p.Locations, a) < 0 {
-				p.Locations = append(p.Locations, a)
-				added++
-			}
-		}
-		if added > 0 {
-			changed = append(changed, plural(added, "location added", "locations added"))
-		}
-		afterCtx = p.Context
-		return nil
-	})
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, t.unknownProject(ctx, c, in.Project)
-	}
-	if err != nil {
-		t.auditProject(ctx, c, "project.update", p.Name, p.Revision, changed, err)
-	}
-	if errors.Is(err, store.ErrStale) {
-		return nil, fmt.Errorf("%w; read it again with get_project and redo your change", err)
-	}
-	if err != nil {
 		return nil, err
 	}
-	if p.Revision == before {
-		out.line("[lanesh] project %q unchanged (revision %d).", p.Name, p.Revision)
+	var out text
+	if res.Before == nil {
+		out.line("[lanesh] created project %q (revision 1).", res.Project.Name)
 		return &out, nil
 	}
-	t.auditProject(ctx, c, "project.update", p.Name, p.Revision, changed, nil)
-	out.line("[lanesh] project %q saved as revision %d: %s.", p.Name, p.Revision, strings.Join(changed, ", "))
-	if beforeCtx != afterCtx {
-		if diff := files.UnifiedDiff(beforeCtx, afterCtx, 2, editDiffBytes); diff != "" {
+	if res.Project.Revision == res.Before.Revision {
+		out.line("[lanesh] project %q unchanged (revision %d).", res.Project.Name, res.Project.Revision)
+		return &out, nil
+	}
+	out.line("[lanesh] project %q saved as revision %d: %s.", res.Project.Name, res.Project.Revision, strings.Join(res.Changes, ", "))
+	if res.Before.Context != res.Project.Context {
+		if diff := files.UnifiedDiff(res.Before.Context, res.Project.Context, 2, editDiffBytes); diff != "" {
 			out.line("[lanesh] begin diff")
 			out.raw(diff)
 			out.line("[lanesh] end diff")
 		}
 	}
 	return &out, nil
-}
-
-// removeLocations removes the given locations from p. A machine is matched
-// by ID or by name (names maps machine IDs to names, including machines that
-// have left the lane, so that their locations can be removed).
-func removeLocations(p *store.Project, in []LocationInput, names map[string]string) (int, error) {
-	removed := 0
-	for _, r := range in {
-		path := strings.TrimSpace(r.Path)
-		i := slices.IndexFunc(p.Locations, func(l store.Location) bool {
-			return l.Path == path && (l.MachineID == r.Machine || strings.EqualFold(names[l.MachineID], r.Machine))
-		})
-		if i < 0 {
-			return removed, fmt.Errorf("the project has no location %s %s", r.Machine, path)
-		}
-		p.Locations = slices.Delete(p.Locations, i, i+1)
-		removed++
-	}
-	return removed, nil
-}
-
-func indexLocation(locs []store.Location, l store.Location) int {
-	for i, x := range locs {
-		if x.MachineID == l.MachineID && x.Path == l.Path {
-			return i
-		}
-	}
-	return -1
-}
-
-// resolveLocations turns machine names into IDs. Machines must be in the lane;
-// paths are taken as given.
-func (t *Tools) resolveLocations(ctx context.Context, c caller, in []LocationInput) ([]store.Location, error) {
-	out := make([]store.Location, 0, len(in))
-	for _, l := range in {
-		m, err := t.backend.Resolve(ctx, c.laneID, l.Machine)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, store.Location{MachineID: m.ID, Path: strings.TrimSpace(l.Path)})
-	}
-	return out, nil
-}
-
-func (t *Tools) auditProject(ctx context.Context, c caller, action, name string, revision int, changed []string, err error) {
-	detail := map[string]any{"name": name, "revision": revision}
-	if len(changed) > 0 {
-		detail["changes"] = strings.Join(changed, ", ")
-	}
-	t.audit(ctx, c, action, Machine{}, detail, err)
 }

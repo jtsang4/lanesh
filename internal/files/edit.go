@@ -18,6 +18,15 @@ const (
 	maxLCSProduct   = 400_000
 )
 
+// TextPatchError wraps an error returned while applying a TextPatch so callers
+// can attach layer-specific guidance (such as reread hints).
+type TextPatchError struct {
+	Err error
+}
+
+func (e *TextPatchError) Error() string { return e.Err.Error() }
+func (e *TextPatchError) Unwrap() error { return e.Err }
+
 // TextPatchMode describes how a TextPatch changes a document.
 type TextPatchMode string
 

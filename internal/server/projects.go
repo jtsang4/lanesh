@@ -4,12 +4,14 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/jtsang4/lanesh/internal/files"
 	"github.com/jtsang4/lanesh/internal/mcp"
 	"github.com/jtsang4/lanesh/internal/protocol"
 	"github.com/jtsang4/lanesh/internal/store"
@@ -199,25 +201,157 @@ func (b backend) GetProject(ctx context.Context, laneID, ref string) (store.Proj
 	return b.s.store.GetProject(ctx, laneID, ref)
 }
 
-func (b backend) CreateProject(ctx context.Context, laneID string, p store.Project, actor string) (store.Project, error) {
-	return b.s.store.CreateProject(ctx, laneID, p, actor)
-}
-
-func (b backend) UpdateProject(ctx context.Context, laneID, ref string, base int, actor string, change func(*store.Project) error) (store.Project, error) {
-	return b.s.store.UpdateProject(ctx, laneID, ref, base, actor, change)
+func (b backend) ApplyProjectUpdate(ctx context.Context, laneID, actor string, in mcp.UpdateProjectInput) (mcp.ProjectUpdateResult, error) {
+	return b.s.applyProjectUpdate(ctx, laneID, actor, in)
 }
 
 func (b backend) InspectLocations(ctx context.Context, laneID string, locs []store.Location) []mcp.LocationView {
 	return b.s.inspectLocations(ctx, laneID, locs)
 }
 
-func (b backend) MachineNames(ctx context.Context, laneID string, ids []string) map[string]string {
-	names, _ := b.s.store.MachineNames(ctx, laneID, ids)
-	return names
-}
-
 func (b backend) ActorNames(ctx context.Context, laneID string, actors []string) map[string]string {
 	return b.s.actorNamesMap(ctx, laneID, actors)
+}
+
+func pluralCount(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %s", n, many)
+}
+
+func (s *Server) auditResult(ctx context.Context, laneID, actor, action string, detail map[string]any, err error) {
+	result := "ok"
+	if err != nil {
+		result = "error: " + truncate(err.Error(), 300)
+	}
+	s.audit(ctx, store.AuditEntry{
+		LaneID: laneID, Actor: actor, Action: action, Detail: detail, Result: result,
+	})
+}
+
+func (s *Server) applyProjectUpdate(ctx context.Context, laneID, actor string, in mcp.UpdateProjectInput) (mcp.ProjectUpdateResult, error) {
+	if strings.TrimSpace(in.Project) == "" {
+		return mcp.ProjectUpdateResult{}, errors.New("project is required")
+	}
+	patch := files.TextPatch{Full: in.Context, OldText: in.OldText, NewText: in.NewText, Edits: in.Edits}
+	if err := patch.Validate("context"); err != nil {
+		return mcp.ProjectUpdateResult{}, err
+	}
+	add := make([]store.Location, 0, len(in.AddLocations))
+	for _, l := range in.AddLocations {
+		m, err := s.resolveMachine(ctx, laneID, l.Machine)
+		if err != nil {
+			return mcp.ProjectUpdateResult{}, err
+		}
+		path := strings.TrimSpace(l.Path)
+		if path == "" {
+			return mcp.ProjectUpdateResult{}, errors.New("location path is required")
+		}
+		add = append(add, store.Location{MachineID: m.ID, Path: path})
+	}
+
+	if in.Create {
+		if patch.HasReplacement() {
+			return mcp.ProjectUpdateResult{}, errors.New("a new project has no text to replace; give its context")
+		}
+		p := store.Project{
+			Name:      cmp.Or(in.Rename, in.Project),
+			Context:   patch.InitialText(),
+			Locations: add,
+		}
+		created, err := s.store.CreateProject(ctx, laneID, p, actor)
+		s.auditResult(ctx, laneID, actor, "project.create", map[string]any{
+			"name":     cmp.Or(created.Name, strings.TrimSpace(p.Name)),
+			"revision": created.Revision,
+		}, err)
+		if err != nil {
+			return mcp.ProjectUpdateResult{}, err
+		}
+		return mcp.ProjectUpdateResult{Project: created}, nil
+	}
+
+	// Names of the machines the project's locations name, for removals; looked
+	// up before UpdateProject, whose callback holds the store's only connection.
+	var names map[string]string
+	if len(in.RemoveLocations) > 0 {
+		cur, err := s.store.GetProject(ctx, laneID, in.Project)
+		if err != nil {
+			return mcp.ProjectUpdateResult{}, err
+		}
+		ids := make([]string, len(cur.Locations))
+		for i, l := range cur.Locations {
+			ids[i] = l.MachineID
+		}
+		names, _ = s.store.MachineNames(ctx, laneID, ids)
+	}
+
+	var before store.Project
+	var changed []string
+	p, err := s.store.UpdateProject(ctx, laneID, in.Project, in.Revision, actor, func(p *store.Project) error {
+		before = *p
+		before.Locations = append([]store.Location(nil), p.Locations...)
+		changed = changed[:0]
+		if in.Rename != "" && strings.TrimSpace(in.Rename) != p.Name {
+			p.Name = in.Rename
+			changed = append(changed, "renamed")
+		}
+		if patch.Mode() == files.TextPatchReplace && in.Revision <= 0 {
+			return fmt.Errorf("replacing the whole context needs the revision you read (now %d), or use old_text/new_text/edits", p.Revision)
+		}
+		nextCtx, mode, err := patch.Apply(p.Context, "the context")
+		if err != nil {
+			return &files.TextPatchError{Err: err}
+		}
+		if nextCtx != p.Context {
+			p.Context = nextCtx
+			changed = append(changed, "context "+string(mode))
+		}
+		removed := 0
+		for _, rem := range in.RemoveLocations {
+			path := strings.TrimSpace(rem.Path)
+			idx := slices.IndexFunc(p.Locations, func(l store.Location) bool {
+				return l.Path == path && (l.MachineID == rem.Machine || strings.EqualFold(names[l.MachineID], rem.Machine))
+			})
+			if idx < 0 {
+				return fmt.Errorf("the project has no location %s %s", rem.Machine, path)
+			}
+			p.Locations = slices.Delete(p.Locations, idx, idx+1)
+			removed++
+		}
+		if removed > 0 {
+			changed = append(changed, pluralCount(removed, "location removed", "locations removed"))
+		}
+		added := 0
+		for _, a := range add {
+			if !slices.Contains(p.Locations, a) {
+				p.Locations = append(p.Locations, a)
+				added++
+			}
+		}
+		if added > 0 {
+			changed = append(changed, pluralCount(added, "location added", "locations added"))
+		}
+		return nil
+	})
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			detail := map[string]any{"name": cmp.Or(p.Name, in.Project), "revision": p.Revision}
+			if len(changed) > 0 {
+				detail["changes"] = strings.Join(changed, ", ")
+			}
+			s.auditResult(ctx, laneID, actor, "project.update", detail, err)
+		}
+		return mcp.ProjectUpdateResult{}, err
+	}
+	if p.Revision != before.Revision {
+		detail := map[string]any{"name": p.Name, "revision": p.Revision}
+		if len(changed) > 0 {
+			detail["changes"] = strings.Join(changed, ", ")
+		}
+		s.auditResult(ctx, laneID, actor, "project.update", detail, nil)
+	}
+	return mcp.ProjectUpdateResult{Before: &before, Project: p, Changes: changed}, nil
 }
 
 // --- admin API ---
@@ -409,11 +543,10 @@ func (s *Server) apiUpdateProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "%v", err)
 		return
 	}
-	var changed []string
-	before := 0
+	var before store.Project
 	p, err := s.store.UpdateProject(r.Context(), l.ID, r.PathValue("project"), body.BaseRevision, "admin", func(p *store.Project) error {
-		before = p.Revision
-		old := *p
+		before = *p
+		before.Locations = append([]store.Location(nil), p.Locations...)
 		if body.Name != nil {
 			p.Name = *body.Name
 		}
@@ -425,16 +558,12 @@ func (s *Server) apiUpdateProject(w http.ResponseWriter, r *http.Request) {
 			// since left the lane; only new ones must name a current machine.
 			for _, loc := range *body.Locations {
 				loc.Path = strings.TrimSpace(loc.Path)
-				if !slices.Contains(old.Locations, loc) && !members[loc.MachineID] {
+				if !slices.Contains(before.Locations, loc) && !members[loc.MachineID] {
 					return errUnknownMachine
 				}
 			}
 			p.Locations = *body.Locations
 		}
-		if err := p.Validate(); err != nil {
-			return err
-		}
-		changed = projectChanges(old, *p)
 		return nil
 	})
 	if errors.Is(err, store.ErrStale) {
@@ -444,9 +573,11 @@ func (s *Server) apiUpdateProject(w http.ResponseWriter, r *http.Request) {
 	if !s.projectErr(w, err) {
 		return
 	}
-	if p.Revision != before && len(changed) > 0 {
-		s.audit(r.Context(), store.AuditEntry{LaneID: l.ID, Actor: "admin", Action: "project.update",
-			Detail: map[string]any{"name": p.Name, "revision": p.Revision, "changes": strings.Join(changed, ", ")}, Result: "ok"})
+	if p.Revision != before.Revision {
+		if changed := projectChanges(before, p); len(changed) > 0 {
+			s.audit(r.Context(), store.AuditEntry{LaneID: l.ID, Actor: "admin", Action: "project.update",
+				Detail: map[string]any{"name": p.Name, "revision": p.Revision, "changes": strings.Join(changed, ", ")}, Result: "ok"})
+		}
 	}
 	writeJSON(w, http.StatusOK, s.projectView(r.Context(), p))
 }

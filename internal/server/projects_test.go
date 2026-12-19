@@ -241,3 +241,58 @@ func TestLargeProjectPagination(t *testing.T) {
 	p2 := mustCall(t, s, "get_project", map[string]any{"project": "BigProj", "offset": 7000})
 	mustContain(t, "big project page 2", p2, "TAIL_MARKER")
 }
+
+func TestProjectUpdateParity(t *testing.T) {
+	h := newHarness(t)
+	h.startMachine("alpha", true)
+	h.startMachine("beta", true)
+	s := h.mcpClient(h.access)
+
+	// Create via consumer API (1 project.create audit entry).
+	var pv ProjectView
+	h.consumer(http.MethodPost, "/projects/update", h.access, mcp.UpdateProjectInput{
+		Project:      "parity",
+		Create:       true,
+		Context:      "Line 1\nLine 2\n",
+		AddLocations: []mcp.LocationInput{{Machine: "alpha", Path: "/a"}},
+	}, &pv, http.StatusCreated)
+	if pv.Revision != 1 || len(pv.Locations) != 1 {
+		t.Fatalf("create = %+v", pv)
+	}
+
+	// Update via MCP: add location, remove location, edit context (1 project.update audit entry).
+	out := mustCall(t, s, "update_project", map[string]any{
+		"project":          "parity",
+		"old_text":         "Line 2",
+		"new_text":         "Line TWO",
+		"add_locations":    []map[string]string{{"machine": "beta", "path": "/b"}},
+		"remove_locations": []map[string]string{{"machine": "alpha", "path": "/a"}},
+	})
+	mustContain(t, "mcp update", out, "revision 2: context edited, 1 location removed, 1 location added", "-Line 2", "+Line TWO")
+
+	// No-op update via consumer API does not bump revision or add an audit entry.
+	h.consumer(http.MethodPost, "/projects/update", h.access, mcp.UpdateProjectInput{
+		Project: "parity",
+		Rename:  "parity ",
+	}, &pv, http.StatusOK)
+	if pv.Revision != 2 {
+		t.Fatalf("no-op bumped revision: %+v", pv)
+	}
+
+	// Stale revision via consumer API returns 409 Conflict and logs 1 error audit entry.
+	h.consumer(http.MethodPost, "/projects/update", h.access, mcp.UpdateProjectInput{
+		Project:  "parity",
+		Context:  "stale",
+		Revision: 1,
+	}, nil, http.StatusConflict)
+
+	var createAudits, updateAudits []map[string]any
+	h.api(http.MethodGet, "/api/v1/lanes/"+h.laneID+"/audit?action=project.create", nil, &createAudits, http.StatusOK)
+	h.api(http.MethodGet, "/api/v1/lanes/"+h.laneID+"/audit?action=project.update", nil, &updateAudits, http.StatusOK)
+	if len(createAudits) != 1 || len(updateAudits) != 2 {
+		t.Fatalf("audit counts: create=%d (want 1) update=%d (want 2): %v", len(createAudits), len(updateAudits), updateAudits)
+	}
+	if !strings.HasPrefix(updateAudits[0]["result"].(string), "error:") || updateAudits[1]["result"] != "ok" {
+		t.Fatalf("unexpected project.update audit entries: %v", updateAudits)
+	}
+}
