@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/jtsang4/lanesh/internal/files"
@@ -13,12 +12,30 @@ import (
 	"github.com/jtsang4/lanesh/internal/store"
 )
 
+// TodoUpdateResult describes the outcome of applying an UpdateTodoInput.
+// Before is nil when a new todo was created.
+type TodoUpdateResult struct {
+	Before    *store.Todo
+	Todo      store.Todo
+	Changes   []string
+	AddedNote bool
+}
+
+// ProjectNotFoundError distinguishes a missing referenced project from a
+// missing target todo so transports can format appropriate responses.
+type ProjectNotFoundError struct {
+	Ref string
+}
+
+func (e *ProjectNotFoundError) Error() string {
+	return fmt.Sprintf("project %q not found", e.Ref)
+}
+
 // Todos is the part of Backend that stores todos and notes.
 type Todos interface {
 	ListTodos(ctx context.Context, f store.TodoFilter) ([]store.Todo, int, error)
 	GetTodo(ctx context.Context, laneID, ref string) (store.Todo, error)
-	CreateTodoWithNote(ctx context.Context, laneID string, td store.Todo, actor, noteBody string) (store.Todo, *store.TodoNote, error)
-	UpdateTodo(ctx context.Context, laneID, ref string, base int, actor, noteBody string, change func(*store.Todo) error) (store.Todo, *store.TodoNote, error)
+	ApplyTodoUpdate(ctx context.Context, laneID, actor string, in UpdateTodoInput) (TodoUpdateResult, error)
 	ListTodoNotes(ctx context.Context, todoID string) ([]store.TodoNote, error)
 	ActiveTodoCounts(ctx context.Context, laneID string) (map[string]store.TodoCounts, store.TodoCounts, error)
 }
@@ -401,180 +418,64 @@ type UpdateTodoInput struct {
 }
 
 func (t *Tools) updateTodo(ctx context.Context, c caller, in UpdateTodoInput) (*text, error) {
-	hasTextEdit := in.OldText != "" || in.NewText != "" || len(in.Edits) > 0
-	if in.Body != "" && hasTextEdit {
-		return nil, errors.New("use body, or old_text/new_text/edits, not both")
-	}
-	if len(in.Edits) > 0 && (in.OldText != "" || in.NewText != "") {
-		return nil, errors.New("use old_text/new_text, or edits, not both")
-	}
 	ref := strings.TrimSpace(in.ID)
-	actor := c.keyID
-
-	// Resolve target project up front (UpdateTodo callbacks must not query the store).
-	var projectID string
-	projectSet := false
-	if in.Project != nil {
-		projectSet = true
-		proj := strings.TrimSpace(*in.Project)
-		if proj != "" && !strings.EqualFold(proj, "none") {
-			p, err := t.backend.GetProject(ctx, c.laneID, proj)
-			if errors.Is(err, store.ErrNotFound) {
-				return nil, t.unknownProject(ctx, c, proj)
-			}
-			if err != nil {
-				return nil, err
-			}
-			projectID = p.ID
-		}
-	}
-
-	var out text
-	if ref == "" {
-		if in.OldText != "" || len(in.Edits) > 0 {
-			return nil, errors.New("a new todo has no body to replace; pass body or new_text")
-		}
-		td := store.Todo{
-			ProjectID: projectID,
-			Title:     in.Title,
-			Body:      in.Body + in.NewText,
-			Status:    strings.TrimSpace(strings.ToLower(in.Status)),
-			Priority:  strings.TrimSpace(strings.ToLower(in.Priority)),
-			Tags:      in.Tags,
-		}
-		created, _, err := t.backend.CreateTodoWithNote(ctx, c.laneID, td, actor, in.Note)
-		t.auditTodo(ctx, c, "todo.create", created, nil, err)
-		if err != nil {
-			return nil, err
-		}
-		where := "lane inbox"
-		if created.ProjectName != "" {
-			where = fmt.Sprintf("project %q", created.ProjectName)
-		}
-		out.line("[lanesh] created todo #%d in %s (revision 1): %s", created.Number, where, created.Title)
-		if strings.TrimSpace(created.Body) == "" {
-			out.line("Tip: add goal, relevant file/machine context, and a - [ ] checklist with update_todo(id=%q, new_text=...) so a future session can pick it up cold.", fmt.Sprint(created.Number))
-		}
-		return &out, nil
-	}
-
-	var changed []string
-	var prevClaimer string
-	var prevStarted string
-	var beforeBody, afterBody string
-	beforeRev := 0
-	updated, addedNote, err := t.backend.UpdateTodo(ctx, c.laneID, ref, in.Revision, actor, in.Note, func(td *store.Todo) error {
-		beforeRev = td.Revision
-		beforeBody = td.Body
-		changed = changed[:0]
-		prevClaimer, prevStarted = "", ""
-		if td.Status == store.TodoInProgress && td.ClaimedBy != "" && td.ClaimedBy != actor {
-			prevClaimer = td.ClaimedBy
-			if td.StartedAt != nil {
-				prevStarted = td.StartedAt.UTC().Format("2006-01-02 15:04 UTC")
-			}
-		}
-		if projectSet && td.ProjectID != projectID {
-			td.ProjectID = projectID
-			changed = append(changed, "project")
-		}
-		if title := strings.TrimSpace(in.Title); title != "" && title != td.Title {
-			td.Title = title
-			changed = append(changed, "title")
-		}
-		if status := strings.TrimSpace(strings.ToLower(in.Status)); status != "" && status != td.Status {
-			changed = append(changed, fmt.Sprintf("status %s -> %s", td.Status, status))
-			td.Status = status
-		}
-		if prio := strings.TrimSpace(strings.ToLower(in.Priority)); prio != "" && prio != td.Priority {
-			changed = append(changed, fmt.Sprintf("priority %s -> %s", td.Priority, prio))
-			td.Priority = prio
-		}
-		if in.Tags != nil {
-			norm, err := store.NormalizeTags(in.Tags)
-			if err != nil {
-				return err
-			}
-			if !slices.Equal(norm, td.Tags) {
-				td.Tags = norm
-				changed = append(changed, "tags")
-			}
-		}
-		switch {
-		case in.Body != "":
-			if in.Revision <= 0 {
-				return fmt.Errorf("replacing the whole body needs the revision you read (now %d), or use old_text/new_text/edits", td.Revision)
-			}
-			if in.Body != td.Body {
-				td.Body = in.Body
-				changed = append(changed, "body replaced")
-			}
-		case len(in.Edits) > 0:
-			nextBody, err := files.ApplyEdits(td.Body, in.Edits, "the body")
-			if err != nil {
-				return fmt.Errorf("%w (read it again with get_todo)", err)
-			}
-			if nextBody != td.Body {
-				td.Body = nextBody
-				changed = append(changed, "body edited")
-			}
-		case in.OldText != "":
-			n := strings.Count(td.Body, in.OldText)
-			if n != 1 {
-				return fmt.Errorf("old_text occurs %d times in the body; it must occur exactly once (read it again with get_todo)", n)
-			}
-			nextBody := strings.Replace(td.Body, in.OldText, in.NewText, 1)
-			if nextBody != td.Body {
-				td.Body = nextBody
-				changed = append(changed, "body edited")
-			}
-		case in.NewText != "":
-			if td.Body != "" && !strings.HasSuffix(td.Body, "\n") {
-				td.Body += "\n"
-			}
-			td.Body += in.NewText
-			changed = append(changed, "body appended")
-		}
-		afterBody = td.Body
-		return nil
-	})
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, fmt.Errorf("no todo %q in this lane", ref)
-	}
+	res, err := t.backend.ApplyTodoUpdate(ctx, c.laneID, c.keyID, in)
 	if err != nil {
-		t.auditTodo(ctx, c, "todo.update", updated, changed, err)
+		var pnf *ProjectNotFoundError
+		if errors.As(err, &pnf) {
+			return nil, t.unknownProject(ctx, c, pnf.Ref)
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, fmt.Errorf("no todo %q in this lane", ref)
+		}
 		if errors.Is(err, store.ErrTodoStale) {
 			return nil, fmt.Errorf("%w; read it again with get_todo(id=%q) and redo your change", err, ref)
+		}
+		var pe *files.TextPatchError
+		if errors.As(err, &pe) {
+			return nil, fmt.Errorf("%w (read it again with get_todo)", pe)
 		}
 		return nil, err
 	}
 
-	if addedNote != nil {
-		changed = append(changed, "note added")
-	}
-	if updated.Revision == beforeRev && addedNote == nil {
-		out.line("[lanesh] todo #%d unchanged (revision %d).", updated.Number, updated.Revision)
-		if prevClaimer != "" {
-			t.writeClaimWarning(ctx, &out, c.laneID, updated.Number, prevClaimer, prevStarted)
+	var out text
+	if res.Before == nil {
+		where := "lane inbox"
+		if res.Todo.ProjectName != "" {
+			where = fmt.Sprintf("project %q", res.Todo.ProjectName)
+		}
+		out.line("[lanesh] created todo #%d in %s (revision 1): %s", res.Todo.Number, where, res.Todo.Title)
+		if strings.TrimSpace(res.Todo.Body) == "" {
+			out.line("Tip: add goal, relevant file/machine context, and a - [ ] checklist with update_todo(id=%q, new_text=...) so a future session can pick it up cold.", fmt.Sprint(res.Todo.Number))
 		}
 		return &out, nil
 	}
 
-	action := "todo.update"
-	if updated.Revision == beforeRev && addedNote != nil {
-		action = "todo.note"
+	var prevClaimer, prevStarted string
+	if res.Before.Status == store.TodoInProgress && res.Before.ClaimedBy != "" && res.Before.ClaimedBy != c.keyID {
+		prevClaimer = res.Before.ClaimedBy
+		if res.Before.StartedAt != nil {
+			prevStarted = res.Before.StartedAt.UTC().Format("2006-01-02 15:04 UTC")
+		}
 	}
-	t.auditTodo(ctx, c, action, updated, changed, nil)
-	out.line("[lanesh] todo #%d saved (revision %d): %s.", updated.Number, updated.Revision, strings.Join(changed, ", "))
-	if beforeBody != afterBody {
-		if diff := files.UnifiedDiff(beforeBody, afterBody, 2, editDiffBytes); diff != "" {
+	if res.Todo.Revision == res.Before.Revision && !res.AddedNote {
+		out.line("[lanesh] todo #%d unchanged (revision %d).", res.Todo.Number, res.Todo.Revision)
+		if prevClaimer != "" {
+			t.writeClaimWarning(ctx, &out, c.laneID, res.Todo.Number, prevClaimer, prevStarted)
+		}
+		return &out, nil
+	}
+
+	out.line("[lanesh] todo #%d saved (revision %d): %s.", res.Todo.Number, res.Todo.Revision, strings.Join(res.Changes, ", "))
+	if res.Before.Body != res.Todo.Body {
+		if diff := files.UnifiedDiff(res.Before.Body, res.Todo.Body, 2, editDiffBytes); diff != "" {
 			out.line("[lanesh] begin diff")
 			out.raw(diff)
 			out.line("[lanesh] end diff")
 		}
 	}
 	if prevClaimer != "" {
-		t.writeClaimWarning(ctx, &out, c.laneID, updated.Number, prevClaimer, prevStarted)
+		t.writeClaimWarning(ctx, &out, c.laneID, res.Todo.Number, prevClaimer, prevStarted)
 	}
 	return &out, nil
 }
@@ -586,24 +487,4 @@ func (t *Tools) writeClaimWarning(ctx context.Context, out *text, laneID string,
 	} else {
 		out.line("Note: todo #%d was already in_progress (claimed by %s). Check its notes with get_todo(id=%q) to avoid duplicating work.", num, who, fmt.Sprint(num))
 	}
-}
-
-func (t *Tools) auditTodo(ctx context.Context, c caller, action string, td store.Todo, changed []string, err error) {
-	detail := map[string]any{}
-	if td.Number > 0 {
-		detail["number"] = td.Number
-	}
-	if td.ProjectName != "" {
-		detail["project"] = td.ProjectName
-	}
-	if td.Title != "" {
-		detail["title"] = td.Title
-	}
-	if td.Revision > 0 {
-		detail["revision"] = td.Revision
-	}
-	if len(changed) > 0 {
-		detail["changes"] = strings.Join(changed, ", ")
-	}
-	t.audit(ctx, c, action, Machine{}, detail, err)
 }

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jtsang4/lanesh/internal/mcp"
 	"github.com/jtsang4/lanesh/internal/store"
 )
 
@@ -280,4 +281,84 @@ func TestTodoSectionsEditsAndAtomicCreate(t *testing.T) {
 		"body":  escapedBody,
 		"note":  escapedNote,
 	}, nil, http.StatusCreated)
+}
+
+func TestTodoUpdateParity(t *testing.T) {
+	h := newHarness(t)
+	sA := h.mcpClient(h.access)
+
+	var keyB struct {
+		Token string `json:"token"`
+	}
+	h.api(http.MethodPost, "/api/v1/lanes/"+h.laneID+"/keys", map[string]any{"kind": "access", "name": "codex"}, &keyB, http.StatusCreated)
+	sB := h.mcpClient(keyB.Token)
+
+	mustCall(t, sA, "update_project", map[string]any{"project": "alpha", "create": true, "context": "# Alpha"})
+
+	// Create via consumer API (1 todo.create audit entry).
+	proj := "alpha"
+	var td TodoDetailView
+	h.consumer(http.MethodPost, "/todos/update", h.access, mcp.UpdateTodoInput{
+		Project: &proj,
+		Title:   "Parity task",
+		Status:  store.TodoInProgress,
+		Body:    "line one\nline two\n",
+	}, &td, http.StatusCreated)
+	if td.Number != 1 || td.Revision != 1 || td.ProjectName != "alpha" {
+		t.Fatalf("create = %+v", td)
+	}
+
+	// Unknown project: consumer returns 400; MCP lists available projects.
+	missingProj := "missing"
+	h.consumer(http.MethodPost, "/todos/update", h.access, mcp.UpdateTodoInput{
+		Title:   "Bad proj",
+		Project: &missingProj,
+	}, nil, http.StatusBadRequest)
+	if _, errText := call(t, sA, "update_todo", map[string]any{"title": "Bad proj", "project": "missing"}); !strings.Contains(errText, `no project "missing" (projects: alpha)`) {
+		t.Fatalf("mcp unknown project err = %q", errText)
+	}
+
+	// Update via MCP by second agent: body edit + diff + claim warning (1 todo.update audit entry).
+	editOut := mustCall(t, sB, "update_todo", map[string]any{
+		"id":       "1",
+		"old_text": "line two",
+		"new_text": "line TWO",
+	})
+	mustContain(t, "mcp body edit + claim warning", editOut, "todo #1 saved (revision 2): body edited", "-line two", "+line TWO", "was already in_progress (claimed by a")
+
+	// Note-only update via consumer API logs todo.note without bumping revision.
+	h.consumer(http.MethodPost, "/todos/update", h.access, mcp.UpdateTodoInput{
+		ID:   "1",
+		Note: "progress note",
+	}, &td, http.StatusOK)
+	if td.Revision != 2 || len(td.Notes) != 1 {
+		t.Fatalf("note-only update = %+v", td)
+	}
+
+	// No-op update via consumer API does not bump revision or add an audit entry.
+	h.consumer(http.MethodPost, "/todos/update", h.access, mcp.UpdateTodoInput{
+		ID:    "1",
+		Title: "Parity task ",
+	}, &td, http.StatusOK)
+	if td.Revision != 2 {
+		t.Fatalf("no-op bumped revision: %+v", td)
+	}
+
+	// Stale revision via consumer API returns 409 Conflict (1 error todo.update audit entry).
+	h.consumer(http.MethodPost, "/todos/update", h.access, mcp.UpdateTodoInput{
+		ID:       "1",
+		Body:     "stale",
+		Revision: 1,
+	}, nil, http.StatusConflict)
+
+	var creates, updates, notes []map[string]any
+	h.api(http.MethodGet, "/api/v1/lanes/"+h.laneID+"/audit?action=todo.create", nil, &creates, http.StatusOK)
+	h.api(http.MethodGet, "/api/v1/lanes/"+h.laneID+"/audit?action=todo.update", nil, &updates, http.StatusOK)
+	h.api(http.MethodGet, "/api/v1/lanes/"+h.laneID+"/audit?action=todo.note", nil, &notes, http.StatusOK)
+	if len(creates) != 1 || len(updates) != 2 || len(notes) != 1 {
+		t.Fatalf("audit counts: create=%d (want 1) update=%d (want 2) note=%d (want 1)", len(creates), len(updates), len(notes))
+	}
+	if !strings.HasPrefix(updates[0]["result"].(string), "error:") || updates[1]["result"] != "ok" {
+		t.Fatalf("unexpected todo.update audit entries: %v", updates)
+	}
 }

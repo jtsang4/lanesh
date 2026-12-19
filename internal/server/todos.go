@@ -25,12 +25,8 @@ func (b backend) GetTodo(ctx context.Context, laneID, ref string) (store.Todo, e
 	return b.s.store.GetTodo(ctx, laneID, ref)
 }
 
-func (b backend) CreateTodoWithNote(ctx context.Context, laneID string, td store.Todo, actor, noteBody string) (store.Todo, *store.TodoNote, error) {
-	return b.s.store.CreateTodoWithNote(ctx, laneID, td, actor, noteBody)
-}
-
-func (b backend) UpdateTodo(ctx context.Context, laneID, ref string, base int, actor, noteBody string, change func(*store.Todo) error) (store.Todo, *store.TodoNote, error) {
-	return b.s.store.UpdateTodo(ctx, laneID, ref, base, actor, noteBody, change)
+func (b backend) ApplyTodoUpdate(ctx context.Context, laneID, actor string, in mcp.UpdateTodoInput) (mcp.TodoUpdateResult, error) {
+	return b.s.applyTodoUpdate(ctx, laneID, actor, in)
 }
 
 func (b backend) ListTodoNotes(ctx context.Context, todoID string) ([]store.TodoNote, error) {
@@ -39,6 +35,117 @@ func (b backend) ListTodoNotes(ctx context.Context, todoID string) ([]store.Todo
 
 func (b backend) ActiveTodoCounts(ctx context.Context, laneID string) (map[string]store.TodoCounts, store.TodoCounts, error) {
 	return b.s.store.ActiveTodoCounts(ctx, laneID)
+}
+
+func (s *Server) applyTodoUpdate(ctx context.Context, laneID, actor string, in mcp.UpdateTodoInput) (mcp.TodoUpdateResult, error) {
+	patch := files.TextPatch{Full: in.Body, OldText: in.OldText, NewText: in.NewText, Edits: in.Edits}
+	if err := patch.Validate("body"); err != nil {
+		return mcp.TodoUpdateResult{}, err
+	}
+
+	// Resolve target project up front (UpdateTodo callbacks must not query the store).
+	var projectID string
+	projectSet := false
+	if in.Project != nil {
+		projectSet = true
+		var err error
+		projectID, err = s.resolveProjectRef(ctx, laneID, *in.Project)
+		if errors.Is(err, store.ErrNotFound) {
+			return mcp.TodoUpdateResult{}, &mcp.ProjectNotFoundError{Ref: strings.TrimSpace(*in.Project)}
+		}
+		if err != nil {
+			return mcp.TodoUpdateResult{}, err
+		}
+	}
+
+	ref := strings.TrimSpace(in.ID)
+	if ref == "" {
+		if patch.HasReplacement() {
+			return mcp.TodoUpdateResult{}, errors.New("a new todo has no body to replace; pass body or new_text")
+		}
+		td := store.Todo{
+			ProjectID: projectID,
+			Title:     in.Title,
+			Body:      patch.InitialText(),
+			Status:    strings.TrimSpace(strings.ToLower(in.Status)),
+			Priority:  strings.TrimSpace(strings.ToLower(in.Priority)),
+			Tags:      in.Tags,
+		}
+		created, addedNote, err := s.store.CreateTodoWithNote(ctx, laneID, td, actor, in.Note)
+		s.auditResult(ctx, laneID, actor, "todo.create", todoAuditDetail(created, nil), err)
+		if err != nil {
+			return mcp.TodoUpdateResult{}, err
+		}
+		return mcp.TodoUpdateResult{Todo: created, AddedNote: addedNote != nil}, nil
+	}
+
+	var before store.Todo
+	var changed []string
+	td, addedNote, err := s.store.UpdateTodo(ctx, laneID, ref, in.Revision, actor, in.Note, func(t *store.Todo) error {
+		before = *t
+		before.Tags = append([]string(nil), t.Tags...)
+		changed = changed[:0]
+		if projectSet && t.ProjectID != projectID {
+			t.ProjectID = projectID
+			changed = append(changed, "project")
+		}
+		if title := strings.TrimSpace(in.Title); title != "" && title != t.Title {
+			t.Title = title
+			changed = append(changed, "title")
+		}
+		if st := strings.TrimSpace(strings.ToLower(in.Status)); st != "" && st != t.Status {
+			changed = append(changed, fmt.Sprintf("status %s -> %s", t.Status, st))
+			t.Status = st
+		}
+		if prio := strings.TrimSpace(strings.ToLower(in.Priority)); prio != "" && prio != t.Priority {
+			changed = append(changed, fmt.Sprintf("priority %s -> %s", t.Priority, prio))
+			t.Priority = prio
+		}
+		if in.Tags != nil {
+			norm, err := store.NormalizeTags(in.Tags)
+			if err != nil {
+				return err
+			}
+			if !slices.Equal(norm, t.Tags) {
+				t.Tags = norm
+				changed = append(changed, "tags")
+			}
+		}
+		if patch.Mode() == files.TextPatchReplace && in.Revision <= 0 {
+			return fmt.Errorf("replacing the whole body needs the revision you read (now %d), or use old_text/new_text/edits", t.Revision)
+		}
+		nextBody, mode, err := patch.Apply(t.Body, "the body")
+		if err != nil {
+			return &files.TextPatchError{Err: err}
+		}
+		if nextBody != t.Body {
+			t.Body = nextBody
+			changed = append(changed, "body "+string(mode))
+		}
+		return nil
+	})
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			detail := todoAuditDetail(td, changed)
+			if td.Title == "" {
+				detail["title"] = cmp.Or(td.Title, ref)
+			}
+			s.auditResult(ctx, laneID, actor, "todo.update", detail, err)
+		}
+		return mcp.TodoUpdateResult{}, err
+	}
+
+	if addedNote != nil {
+		changed = append(changed, "note added")
+	}
+	if td.Revision != before.Revision || addedNote != nil {
+		action := "todo.update"
+		if td.Revision == before.Revision && addedNote != nil {
+			action = "todo.note"
+		}
+		s.auditResult(ctx, laneID, actor, action, todoAuditDetail(td, changed), nil)
+	}
+	return mcp.TodoUpdateResult{Before: &before, Todo: td, Changes: changed, AddedNote: addedNote != nil}, nil
 }
 
 // --- shared views ---
@@ -390,12 +497,10 @@ func (s *Server) apiUpdateTodo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var changed []string
-	beforeRev := 0
+	var before store.Todo
 	td, addedNote, err := s.store.UpdateTodo(r.Context(), l.ID, r.PathValue("todo"), body.BaseRevision, "admin", body.Note, func(t *store.Todo) error {
-		beforeRev = t.Revision
-		old := *t
-		oldTags := append([]string(nil), t.Tags...)
+		before = *t
+		before.Tags = append([]string(nil), t.Tags...)
 		if projectSet {
 			t.ProjectID = projectID
 		}
@@ -414,10 +519,6 @@ func (s *Server) apiUpdateTodo(w http.ResponseWriter, r *http.Request) {
 		if body.Tags != nil {
 			t.Tags = *body.Tags
 		}
-		if err := t.Validate(); err != nil {
-			return err
-		}
-		changed = todoChanges(old, oldTags, *t)
 		return nil
 	})
 	if errors.Is(err, store.ErrTodoStale) {
@@ -428,12 +529,13 @@ func (s *Server) apiUpdateTodo(w http.ResponseWriter, r *http.Request) {
 	if !s.todoErr(w, err) {
 		return
 	}
+	changed := todoChanges(before, before.Tags, td)
 	if addedNote != nil {
 		changed = append(changed, "note")
 	}
-	if (td.Revision != beforeRev || addedNote != nil) && len(changed) > 0 {
+	if (td.Revision != before.Revision || addedNote != nil) && len(changed) > 0 {
 		action := "todo.update"
-		if td.Revision == beforeRev && addedNote != nil {
+		if td.Revision == before.Revision && addedNote != nil {
 			action = "todo.note"
 		}
 		s.audit(r.Context(), store.AuditEntry{
@@ -608,148 +710,24 @@ func (s *Server) cUpdateTodo(w http.ResponseWriter, r *http.Request) {
 	if !decodeConsumer(w, r, &in) {
 		return
 	}
-	hasTextEdit := in.OldText != "" || in.NewText != "" || len(in.Edits) > 0
-	if in.Body != "" && hasTextEdit {
-		writeError(w, http.StatusBadRequest, "use body, or old_text/new_text/edits, not both")
-		return
-	}
-	if len(in.Edits) > 0 && (in.OldText != "" || in.NewText != "") {
-		writeError(w, http.StatusBadRequest, "use old_text/new_text, or edits, not both")
-		return
-	}
-	var projectID string
-	projectSet := false
-	if in.Project != nil {
-		projectSet = true
-		var err error
-		projectID, err = s.resolveProjectRef(r.Context(), c.laneID, *in.Project)
-		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusBadRequest, "project %q not found", *in.Project)
-			return
-		}
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "%v", err)
-			return
-		}
-	}
-
-	ref := strings.TrimSpace(in.ID)
-	if ref == "" {
-		if in.OldText != "" || len(in.Edits) > 0 {
-			writeError(w, http.StatusBadRequest, "a new todo has no body to replace; pass body or new_text")
-			return
-		}
-		td := store.Todo{
-			ProjectID: projectID,
-			Title:     in.Title,
-			Body:      in.Body + in.NewText,
-			Status:    strings.ToLower(strings.TrimSpace(in.Status)),
-			Priority:  strings.ToLower(strings.TrimSpace(in.Priority)),
-			Tags:      in.Tags,
-		}
-		created, _, err := s.store.CreateTodoWithNote(r.Context(), c.laneID, td, c.keyID, in.Note)
-		s.cAudit(r.Context(), c, "todo.create", "", todoAuditDetail(created, nil), err)
-		if !s.todoErr(w, err) {
-			return
-		}
-		detail, err := s.todoDetailView(r.Context(), created)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "%v", err)
-			return
-		}
-		writeJSON(w, http.StatusCreated, detail)
-		return
-	}
-
-	var changed []string
-	beforeRev := 0
-	td, addedNote, err := s.store.UpdateTodo(r.Context(), c.laneID, ref, in.Revision, c.keyID, in.Note, func(t *store.Todo) error {
-		beforeRev = t.Revision
-		changed = changed[:0]
-		if projectSet && t.ProjectID != projectID {
-			t.ProjectID = projectID
-			changed = append(changed, "project")
-		}
-		if title := strings.TrimSpace(in.Title); title != "" && title != t.Title {
-			t.Title = title
-			changed = append(changed, "title")
-		}
-		if st := strings.ToLower(strings.TrimSpace(in.Status)); st != "" && st != t.Status {
-			changed = append(changed, fmt.Sprintf("status %s -> %s", t.Status, st))
-			t.Status = st
-		}
-		if prio := strings.ToLower(strings.TrimSpace(in.Priority)); prio != "" && prio != t.Priority {
-			changed = append(changed, fmt.Sprintf("priority %s -> %s", t.Priority, prio))
-			t.Priority = prio
-		}
-		if in.Tags != nil {
-			norm, err := store.NormalizeTags(in.Tags)
-			if err != nil {
-				return err
-			}
-			if !slices.Equal(norm, t.Tags) {
-				t.Tags = norm
-				changed = append(changed, "tags")
-			}
-		}
-		switch {
-		case in.Body != "":
-			if in.Revision <= 0 {
-				return fmt.Errorf("replacing the whole body needs revision (now %d), or use old_text/new_text/edits", t.Revision)
-			}
-			if in.Body != t.Body {
-				t.Body = in.Body
-				changed = append(changed, "body replaced")
-			}
-		case len(in.Edits) > 0:
-			nextBody, err := files.ApplyEdits(t.Body, in.Edits, "the body")
-			if err != nil {
-				return err
-			}
-			if nextBody != t.Body {
-				t.Body = nextBody
-				changed = append(changed, "body edited")
-			}
-		case in.OldText != "":
-			n := strings.Count(t.Body, in.OldText)
-			if n != 1 {
-				return fmt.Errorf("old_text occurs %d times in the body; it must occur exactly once", n)
-			}
-			nextBody := strings.Replace(t.Body, in.OldText, in.NewText, 1)
-			if nextBody != t.Body {
-				t.Body = nextBody
-				changed = append(changed, "body edited")
-			}
-		case in.NewText != "":
-			if t.Body != "" && !strings.HasSuffix(t.Body, "\n") {
-				t.Body += "\n"
-			}
-			t.Body += in.NewText
-			changed = append(changed, "body appended")
-		}
-		return t.Validate()
-	})
+	res, err := s.applyTodoUpdate(r.Context(), c.laneID, c.keyID, in)
 	if err != nil {
-		s.cAudit(r.Context(), c, "todo.update", "", map[string]any{"title": cmp.Or(td.Title, ref), "number": td.Number}, err)
-		if !s.todoErr(w, err) {
+		var pnf *mcp.ProjectNotFoundError
+		if errors.As(err, &pnf) {
+			writeError(w, http.StatusBadRequest, "%v", pnf)
 			return
 		}
+		s.todoErr(w, err)
 		return
 	}
-	if addedNote != nil {
-		changed = append(changed, "note added")
-	}
-	if td.Revision != beforeRev || addedNote != nil {
-		action := "todo.update"
-		if td.Revision == beforeRev && addedNote != nil {
-			action = "todo.note"
-		}
-		s.cAudit(r.Context(), c, action, "", todoAuditDetail(td, changed), nil)
-	}
-	detail, err := s.todoDetailView(r.Context(), td)
+	detail, err := s.todoDetailView(r.Context(), res.Todo)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "%v", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, detail)
+	status := http.StatusOK
+	if res.Before == nil {
+		status = http.StatusCreated
+	}
+	writeJSON(w, status, detail)
 }
