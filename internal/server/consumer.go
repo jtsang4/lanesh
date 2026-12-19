@@ -673,7 +673,7 @@ func (s *Server) cUpdateProject(w http.ResponseWriter, r *http.Request) {
 		}
 		switch {
 		case in.Context != "":
-			if in.Revision == 0 {
+			if in.Revision <= 0 {
 				return fmt.Errorf("replacing the whole context needs revision (now %d), or use old_text/new_text/edits", p.Revision)
 			}
 			p.Context = in.Context

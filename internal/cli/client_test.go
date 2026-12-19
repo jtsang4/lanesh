@@ -350,6 +350,20 @@ func TestConsumerCLIEndToEnd(t *testing.T) {
 	if err != nil || !strings.Contains(out, "2 total") {
 		t.Fatalf("todo note = %q, %v", out, err)
 	}
+	if _, _, err = runCLI(t, clientHome, "", "todo", "note", "1", "   "); err == nil || !strings.Contains(err.Error(), "note body is empty") {
+		t.Fatalf("blank todo note err = %v, want note body is empty", err)
+	}
+	if _, _, err = runCLI(t, clientHome, "", "todo", "update", "1", "--clear-tags"); err != nil {
+		t.Fatalf("todo update --clear-tags: %v", err)
+	}
+	var tdJSON server.TodoDetailView
+	out, _, err = runCLI(t, clientHome, "", "todo", "show", "#1", "--json")
+	if err != nil {
+		t.Fatalf("todo show --json: %v", err)
+	}
+	if err := json.Unmarshal([]byte(out), &tdJSON); err != nil || len(tdJSON.Tags) != 0 {
+		t.Fatalf("expected tags cleared, got %+v err=%v", tdJSON.Tags, err)
+	}
 	out, _, err = runCLI(t, clientHome, "", "todo", "show", "#1")
 	if err != nil || !strings.Contains(out, "Starting CLI work") || !strings.Contains(out, "All green") || !strings.Contains(out, "1/1 checklist") {
 		t.Fatalf("todo show = %q, %v", out, err)

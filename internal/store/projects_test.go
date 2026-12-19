@@ -62,6 +62,12 @@ func TestProjects(t *testing.T) {
 	if _, err := s.UpdateProject(ctx, l.ID, p.ID, 1, "key_2", func(p *Project) error { p.Context = "x"; return nil }); !errors.Is(err, ErrStale) {
 		t.Fatalf("stale base: %v", err)
 	}
+	if _, err := s.UpdateProject(ctx, l.ID, p.ID, -1, "key_2", func(p *Project) error { p.Context = "neg"; return nil }); err == nil {
+		t.Fatal("negative base must be rejected")
+	}
+	if got, err := s.GetProject(ctx, l.ID, p.ID); err != nil || got.Revision != 2 || strings.Contains(got.Context, "neg") {
+		t.Fatalf("project mutated after negative base: %+v %v", got, err)
+	}
 	same, err := s.UpdateProject(ctx, l.ID, p.ID, 0, "key_2", func(*Project) error { return nil })
 	if err != nil || same.Revision != 2 {
 		t.Fatalf("no-op: %+v %v", same, err)

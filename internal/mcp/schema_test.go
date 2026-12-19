@@ -57,3 +57,24 @@ func TestMCPSchemaContextBudget(t *testing.T) {
 		t.Errorf("MCP tool schemas are %d bytes (~%d tokens), exceeding budget (%d bytes / %d tokens)", len(raw), totalTokens, maxTotalBytes, maxEstTokens)
 	}
 }
+
+func TestUpdateTodoInputTagsOmitzero(t *testing.T) {
+	cases := []struct {
+		name string
+		tags []string
+		want string
+	}{
+		{"nil omitted", nil, `{}`},
+		{"empty slice preserved", []string{}, `{"tags":[]}`},
+		{"non-empty slice", []string{"ops"}, `{"tags":["ops"]}`},
+	}
+	for _, tc := range cases {
+		raw, err := json.Marshal(UpdateTodoInput{Tags: tc.tags})
+		if err != nil {
+			t.Fatalf("%s: marshal error: %v", tc.name, err)
+		}
+		if string(raw) != tc.want {
+			t.Errorf("%s: got %s, want %s", tc.name, raw, tc.want)
+		}
+	}
+}

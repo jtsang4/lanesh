@@ -214,6 +214,9 @@ func getProject(ctx context.Context, q queryer, laneID, ref string) (Project, er
 // change runs inside the transaction, which holds the store's only
 // connection: it must not use the store (look up what it needs beforehand).
 func (s *Store) UpdateProject(ctx context.Context, laneID, ref string, base int, actor string, change func(*Project) error) (Project, error) {
+	if base < 0 {
+		return Project{}, errors.New("revision must be positive")
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Project{}, err

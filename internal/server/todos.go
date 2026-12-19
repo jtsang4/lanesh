@@ -503,6 +503,10 @@ func (s *Server) apiAddTodoNote(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
+	if strings.TrimSpace(body.Body) == "" {
+		writeError(w, http.StatusBadRequest, "note body is empty")
+		return
+	}
 	var change func(*store.Todo) error
 	var changed []string
 	beforeRev := 0
@@ -712,7 +716,7 @@ func (s *Server) cUpdateTodo(w http.ResponseWriter, r *http.Request) {
 		}
 		switch {
 		case in.Body != "":
-			if in.Revision == 0 {
+			if in.Revision <= 0 {
 				return fmt.Errorf("replacing the whole body needs revision (now %d), or use old_text/new_text/edits", t.Revision)
 			}
 			if in.Body != t.Body {

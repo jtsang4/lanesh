@@ -189,6 +189,16 @@ func TestConsumerAPI(t *testing.T) {
 	if pv.Revision != 2 || !strings.Contains(pv.Context, "Line B updated") {
 		t.Fatalf("updated project = %+v", pv)
 	}
+	h.consumer(http.MethodPost, "/projects/update", h.access, mcp.UpdateProjectInput{
+		Project: "demo", Context: "overwritten", Revision: -1,
+	}, nil, http.StatusBadRequest)
+	h.consumer(http.MethodPost, "/projects/update", h.access, mcp.UpdateProjectInput{
+		Project: "demo", Context: "stale", Revision: 1,
+	}, nil, http.StatusConflict)
+	h.consumer(http.MethodGet, "/projects/demo", h.access, nil, &pv, http.StatusOK)
+	if pv.Revision != 2 || !strings.Contains(pv.Context, "Line B updated") {
+		t.Fatalf("rejected project updates mutated state: %+v", pv)
+	}
 
 	// Audit log recorded consumer actions.
 	var audit []map[string]any

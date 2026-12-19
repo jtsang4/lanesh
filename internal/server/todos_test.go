@@ -132,6 +132,13 @@ func TestTodosEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected todo revisions: %+v", revs)
 	}
 
+	// Blank note with status change must return 400 and leave todo untouched.
+	h.api(http.MethodPost, base+"/2/notes", map[string]any{"body": "   ", "status": "done"}, nil, http.StatusBadRequest)
+	h.api(http.MethodGet, base+"/2", nil, &detail, http.StatusOK)
+	if detail.Status != store.TodoOpen || detail.Revision != 1 || len(detail.Notes) != 0 {
+		t.Fatalf("blank note mutated todo #2: %+v", detail)
+	}
+
 	// Admin note add + delete.
 	h.api(http.MethodPost, base+"/2/notes", map[string]any{"body": "Blocked on maintenance window", "status": "blocked"}, &detail, http.StatusCreated)
 	if detail.Status != store.TodoBlocked || len(detail.Notes) != 1 {
@@ -162,6 +169,24 @@ func TestTodosEndToEnd(t *testing.T) {
 	defer resp2.Body.Close()
 	if resp2.StatusCode != http.StatusOK {
 		t.Fatalf("consumer update status=%d", resp2.StatusCode)
+	}
+
+	// Consumer whole-body replacement with negative revision must fail without overwriting.
+	negBody, _ := json.Marshal(map[string]any{"id": "2", "body": "overwritten", "revision": -1})
+	reqNeg, _ := http.NewRequest(http.MethodPost, h.http.URL+"/lanes/"+h.laneID+"/v1/todos/update", bytes.NewReader(negBody))
+	reqNeg.Header.Set("Authorization", "Bearer "+h.access)
+	reqNeg.Header.Set("Content-Type", "application/json")
+	respNeg, err := http.DefaultClient.Do(reqNeg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = respNeg.Body.Close()
+	if respNeg.StatusCode != http.StatusBadRequest {
+		t.Fatalf("consumer negative revision status=%d, want 400", respNeg.StatusCode)
+	}
+	h.api(http.MethodGet, base+"/2", nil, &detail, http.StatusOK)
+	if detail.Body == "overwritten" {
+		t.Fatalf("consumer negative revision overwrote todo body: %+v", detail)
 	}
 
 	// Admin delete + verify audit log recorded todo actions.

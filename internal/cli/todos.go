@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -350,10 +351,6 @@ func newTodoNoteCmd() *cobra.Command {
 		Short: "Append a progress or handoff note to a todo",
 		Args:  cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c, err := loadClient()
-			if err != nil {
-				return err
-			}
 			var body string
 			if len(args) == 2 {
 				body = args[1]
@@ -363,6 +360,13 @@ func newTodoNoteCmd() *cobra.Command {
 					return err
 				}
 				body = string(raw)
+			}
+			if strings.TrimSpace(body) == "" {
+				return errors.New("note body is empty")
+			}
+			c, err := loadClient()
+			if err != nil {
+				return err
 			}
 			in := mcp.UpdateTodoInput{
 				ID:   strings.TrimPrefix(strings.TrimSpace(args[0]), "#"),

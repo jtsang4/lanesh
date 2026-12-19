@@ -514,6 +514,8 @@ func (s *Server) projectErr(w http.ResponseWriter, err error) bool {
 		return true
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, http.StatusNotFound, "project not found")
+	case errors.Is(err, store.ErrStale):
+		writeError(w, http.StatusConflict, "%v", err)
 	case errors.Is(err, store.ErrConflict):
 		writeError(w, http.StatusConflict, "%v", err)
 	default:

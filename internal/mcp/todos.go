@@ -371,7 +371,7 @@ type UpdateTodoInput struct {
 	Title    string                `json:"title,omitempty" jsonschema:"title (required on create)"`
 	Status   string                `json:"status,omitempty" jsonschema:"open|in_progress|blocked|done|canceled"`
 	Priority string                `json:"priority,omitempty" jsonschema:"high|normal|low"`
-	Tags     []string              `json:"tags,omitempty" jsonschema:"replace all tags"`
+	Tags     []string              `json:"tags,omitzero" jsonschema:"replace all tags"`
 	OldText  string                `json:"old_text,omitempty" jsonschema:"unique text to replace"`
 	NewText  string                `json:"new_text,omitempty" jsonschema:"replacement (or append)"`
 	Edits    []protocol.FileEditOp `json:"edits,omitempty" jsonschema:"atomic [{old_text, new_text}]"`
@@ -482,7 +482,7 @@ func (t *Tools) updateTodo(ctx context.Context, c caller, in UpdateTodoInput) (*
 		}
 		switch {
 		case in.Body != "":
-			if in.Revision == 0 {
+			if in.Revision <= 0 {
 				return fmt.Errorf("replacing the whole body needs the revision you read (now %d), or use old_text/new_text/edits", td.Revision)
 			}
 			if in.Body != td.Body {

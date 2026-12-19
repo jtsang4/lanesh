@@ -360,7 +360,7 @@ func (s *Store) GetTodo(ctx context.Context, laneID, ref string) (Todo, error) {
 // validation errors never leave an orphan todo behind.
 func (s *Store) CreateTodoWithNote(ctx context.Context, laneID string, td Todo, actor, noteBody string) (Todo, *TodoNote, error) {
 	var cleanNote string
-	if strings.TrimSpace(noteBody) != "" {
+	if noteBody != "" {
 		var err error
 		cleanNote, err = validateNoteBody(noteBody)
 		if err != nil {
@@ -470,8 +470,11 @@ func (s *Store) CreateTodoWithNote(ctx context.Context, laneID string, td Todo, 
 // change runs inside the transaction, which holds the store's only connection:
 // it must not use the store (look up what it needs beforehand).
 func (s *Store) UpdateTodo(ctx context.Context, laneID, ref string, base int, actor, noteBody string, change func(*Todo) error) (Todo, *TodoNote, error) {
+	if base < 0 {
+		return Todo{}, nil, errors.New("revision must be positive")
+	}
 	var cleanNote string
-	if strings.TrimSpace(noteBody) != "" {
+	if noteBody != "" {
 		var err error
 		cleanNote, err = validateNoteBody(noteBody)
 		if err != nil {

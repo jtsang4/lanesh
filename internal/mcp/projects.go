@@ -314,7 +314,7 @@ func (t *Tools) updateProject(ctx context.Context, c caller, in UpdateProjectInp
 		}
 		switch {
 		case in.Context != "":
-			if in.Revision == 0 {
+			if in.Revision <= 0 {
 				return fmt.Errorf("replacing the whole context needs the revision you read (now %d), or use old_text/new_text/edits", p.Revision)
 			}
 			p.Context = in.Context

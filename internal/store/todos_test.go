@@ -128,12 +128,30 @@ func TestTodos(t *testing.T) {
 		t.Fatalf("transition to in_progress: %+v note=%+v err=%v", t1u, note1, err)
 	}
 
-	// Stale revision rejected.
+	// Stale revision and negative revision rejected without mutating state.
 	if _, _, err := s.UpdateTodo(ctx, l.ID, "#1", 1, "admin", "", func(td *Todo) error {
 		td.Title = "stale"
 		return nil
 	}); !errors.Is(err, ErrTodoStale) {
 		t.Fatalf("expected ErrTodoStale, got %v", err)
+	}
+	if _, _, err := s.UpdateTodo(ctx, l.ID, "#1", -1, "admin", "", func(td *Todo) error {
+		td.Title = "neg"
+		return nil
+	}); err == nil {
+		t.Fatal("negative base must be rejected")
+	}
+	if _, _, err := s.CreateTodoWithNote(ctx, l.ID, Todo{Title: "blank note"}, "admin", "   "); err == nil {
+		t.Fatal("whitespace-only note on create must be rejected")
+	}
+	if _, _, err := s.UpdateTodo(ctx, l.ID, "#1", 0, "admin", "   ", func(td *Todo) error {
+		td.Title = "mutated"
+		return nil
+	}); err == nil {
+		t.Fatal("whitespace-only note on update must be rejected")
+	}
+	if got, err := s.GetTodo(ctx, l.ID, "#1"); err != nil || got.Revision != 2 || got.Title != "Add SSE reconnect" {
+		t.Fatalf("todo mutated after rejected updates: %+v %v", got, err)
 	}
 
 	// Note-only update does NOT bump revision, so base=2 still succeeds afterward.
