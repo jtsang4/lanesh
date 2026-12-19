@@ -194,8 +194,8 @@ func machineList(sm *skillMatch) string {
 
 // ReadSkillInput selects what to read from a skill.
 type ReadSkillInput struct {
-	Machine  string   `json:"machine,omitempty" jsonschema:"inferred from briefing if omitted"`
-	Briefing string   `json:"briefing,omitempty" jsonschema:"briefing token (omit to receive one)"`
+	Machine  string   `json:"machine,omitempty" jsonschema:"inferred from briefing"`
+	Briefing string   `json:"briefing,omitempty" jsonschema:"briefing token"`
 	Skill    string   `json:"skill"`
 	Path     string   `json:"path,omitempty" jsonschema:"relative file or dir/"`
 	Paths    []string `json:"paths,omitempty" jsonschema:"whole files (no offset/limit)"`
@@ -364,15 +364,15 @@ const maxMCPExecWaitMS = 60_000
 
 // ExecInput runs a command.
 type ExecInput struct {
-	Machine    string            `json:"machine,omitempty" jsonschema:"inferred from briefing if omitted"`
-	Briefing   string            `json:"briefing,omitempty" jsonschema:"briefing token (omit to receive one)"`
+	Machine    string            `json:"machine,omitempty" jsonschema:"inferred from briefing"`
+	Briefing   string            `json:"briefing,omitempty" jsonschema:"briefing token"`
 	Command    string            `json:"command"`
 	Cwd        string            `json:"cwd,omitempty" jsonschema:"abs or relative to skill/home"`
 	Skill      string            `json:"skill,omitempty" jsonschema:"run in this skill's dir"`
 	Shell      string            `json:"shell,omitempty" jsonschema:"override shell (bash, pwsh, cmd)"`
 	Env        map[string]string `json:"env,omitempty"`
 	Stdin      string            `json:"stdin,omitempty"`
-	TimeoutMS  int               `json:"timeout_ms,omitempty" jsonschema:"wait ms (default 30000, max 60000; long commands continue as jobs)"`
+	TimeoutMS  int               `json:"timeout_ms,omitempty" jsonschema:"wait ms (default 30000, max 60000)"`
 	Background bool              `json:"background,omitempty" jsonschema:"return job_id immediately"`
 }
 
@@ -456,14 +456,14 @@ func writeStream(out *text, name, data string, total int64) {
 
 // JobReadInput reads job output.
 type JobReadInput struct {
-	Machine      string `json:"machine,omitempty" jsonschema:"inferred from job_id if omitted"`
+	Machine      string `json:"machine,omitempty" jsonschema:"inferred from job_id"`
 	JobID        string `json:"job_id"`
-	Stream       string `json:"stream,omitempty" jsonschema:"both (default), stdout, or stderr"`
-	Offset       int64  `json:"offset,omitempty" jsonschema:"byte offset (negative reads last N bytes)"`
-	StderrOffset int64  `json:"stderr_offset,omitempty" jsonschema:"stderr byte offset (negative reads last N bytes)"`
+	Stream       string `json:"stream,omitempty" jsonschema:"both (default)|stdout|stderr"`
+	Offset       int64  `json:"offset,omitempty" jsonschema:"byte offset (<0: last N bytes)"`
+	StderrOffset int64  `json:"stderr_offset,omitempty" jsonschema:"stderr offset (<0: last N bytes)"`
 	Limit        int    `json:"limit,omitempty" jsonschema:"max bytes (default 8192)"`
-	WaitMS       int    `json:"wait_ms,omitempty" jsonschema:"max wait ms (cap 60000; default 30000 with wait_until/match, else 0)"`
-	WaitUntil    string `json:"wait_until,omitempty" jsonschema:"output (default), idle (new output then quiet), or exit"`
+	WaitMS       int    `json:"wait_ms,omitempty" jsonschema:"wait ms (max 60000; default 30000 with wait_until/match)"`
+	WaitUntil    string `json:"wait_until,omitempty" jsonschema:"output (default)|idle|exit"`
 	Match        string `json:"match,omitempty" jsonschema:"Go regex on new output (overrides wait_until)"`
 }
 
@@ -571,9 +571,9 @@ func (t *Tools) jobRead(ctx context.Context, c caller, in JobReadInput) (*text, 
 
 // JobKillInput stops a job.
 type JobKillInput struct {
-	Machine string `json:"machine,omitempty" jsonschema:"inferred from job_id if omitted"`
+	Machine string `json:"machine,omitempty" jsonschema:"inferred from job_id"`
 	JobID   string `json:"job_id"`
-	Signal  string `json:"signal,omitempty" jsonschema:"TERM, INT, or KILL (default)"`
+	Signal  string `json:"signal,omitempty" jsonschema:"TERM|INT|KILL (default)"`
 }
 
 func (t *Tools) jobKill(ctx context.Context, c caller, in JobKillInput) (*text, error) {
@@ -659,8 +659,8 @@ func (t *Tools) jobList(ctx context.Context, c caller, in JobListInput) (*text, 
 type ReadFileInput struct {
 	Machine   string `json:"machine"`
 	Path      string `json:"path" jsonschema:"abs or home-relative"`
-	StartLine int    `json:"start_line,omitempty" jsonschema:"1-based start line"`
-	EndLine   int    `json:"end_line,omitempty" jsonschema:"1-based end line (inclusive)"`
+	StartLine int    `json:"start_line,omitempty" jsonschema:"1-based start"`
+	EndLine   int    `json:"end_line,omitempty" jsonschema:"1-based end (inclusive)"`
 	Offset    int64  `json:"offset,omitempty" jsonschema:"byte offset"`
 	Limit     int64  `json:"limit,omitempty" jsonschema:"max bytes (default 8192)"`
 }
@@ -751,8 +751,8 @@ type EditFileInput struct {
 	Path      string                `json:"path" jsonschema:"abs or home-relative"`
 	OldText   string                `json:"old_text,omitempty" jsonschema:"unique text to replace"`
 	NewText   string                `json:"new_text,omitempty" jsonschema:"replacement"`
-	Edits     []protocol.FileEditOp `json:"edits,omitempty" jsonschema:"ordered atomic [{old_text, new_text}]"`
-	Content   string                `json:"content,omitempty" jsonschema:"write whole file (creates dirs; fails if exists unless overwrite)"`
+	Edits     []protocol.FileEditOp `json:"edits,omitempty" jsonschema:"atomic [{old_text, new_text}]"`
+	Content   string                `json:"content,omitempty" jsonschema:"write whole file (creates dirs; needs overwrite if exists)"`
 	Overwrite bool                  `json:"overwrite,omitempty" jsonschema:"with content, replace existing"`
 }
 
@@ -818,7 +818,7 @@ type ListDirInput struct {
 	Machine       string `json:"machine"`
 	Path          string `json:"path,omitempty" jsonschema:"abs or home-relative (default: home)"`
 	MaxDepth      int    `json:"max_depth,omitempty" jsonschema:"default 4, max 16"`
-	IncludeHidden bool   `json:"include_hidden,omitempty" jsonschema:"include dotfiles (still skips .git, node_modules, etc.)"`
+	IncludeHidden bool   `json:"include_hidden,omitempty" jsonschema:"include dotfiles"`
 }
 
 func (t *Tools) listDir(ctx context.Context, c caller, in ListDirInput) (*text, error) {
@@ -844,10 +844,10 @@ func (t *Tools) listDir(ctx context.Context, c caller, in ListDirInput) (*text, 
 
 // GrepInput searches text files under a path or inside a skill.
 type GrepInput struct {
-	Machine       string `json:"machine,omitempty" jsonschema:"inferred from briefing if omitted"`
+	Machine       string `json:"machine,omitempty" jsonschema:"inferred from briefing"`
 	Briefing      string `json:"briefing,omitempty" jsonschema:"briefing token (required with skill)"`
 	Pattern       string `json:"pattern"`
-	Path          string `json:"path,omitempty" jsonschema:"file/dir (required unless skill is set; relative to skill or home)"`
+	Path          string `json:"path,omitempty" jsonschema:"file/dir (required without skill)"`
 	Skill         string `json:"skill,omitempty" jsonschema:"search inside this skill"`
 	Regex         bool   `json:"regex,omitempty" jsonschema:"Go regex (default: literal)"`
 	CaseSensitive bool   `json:"case_sensitive,omitempty" jsonschema:"default: case-insensitive"`

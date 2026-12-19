@@ -62,13 +62,20 @@ func TestProjects(t *testing.T) {
 		mustContain(t, "symlink real path", out, "- alpha ~/link-app (real path: "+canonicalRepo+"): git, branch main (1234567)")
 	}
 
-	// Edits: replace a unique snippet, append, whole replacement with a revision.
+	// Edits: replace a unique snippet, batch atomic edits with diff, append, whole replacement with a revision.
 	mustContain(t, "edit", mustCall(t, s, "update_project", map[string]any{
 		"project": "App", "old_text": "Login page in progress.", "new_text": "Login done; billing next.",
-	}), "revision 2: context edited")
+	}), "revision 2: context edited", "[lanesh] begin diff", "-Login page in progress.", "+Login done; billing next.")
+	mustContain(t, "batch edits", mustCall(t, s, "update_project", map[string]any{
+		"project": "App",
+		"edits": []map[string]string{
+			{"old_text": "The web app for customers.", "new_text": "The web app for all customers."},
+			{"old_text": "billing next.", "new_text": "billing live."},
+		},
+	}), "revision 3: context edited", "[lanesh] begin diff", "+The web app for all customers.", "+Login done; billing live.")
 	mustContain(t, "append", mustCall(t, s, "update_project", map[string]any{
 		"project": "App", "new_text": "Staging: https://staging.example.com",
-	}), "revision 3: context appended")
+	}), "revision 4: context appended")
 	if _, errText := call(t, s, "update_project", map[string]any{"project": "App", "old_text": "nothing like this", "new_text": "x"}); !strings.Contains(errText, "occurs 0 times") {
 		t.Fatalf("missing old_text: %q", errText)
 	}
@@ -80,7 +87,7 @@ func TestProjects(t *testing.T) {
 	}
 	mustContain(t, "remove location", mustCall(t, s, "update_project", map[string]any{
 		"project": "App", "remove_locations": []map[string]string{{"machine": "gamma", "path": "/srv/app"}},
-	}), "revision 4: 1 location removed")
+	}), "revision 5: 1 location removed")
 	if _, errText := call(t, s, "get_project", map[string]any{"project": "nope"}); !strings.Contains(errText, `no project "nope" (projects: App)`) {
 		t.Fatalf("unknown project: %q", errText)
 	}
@@ -90,7 +97,7 @@ func TestProjects(t *testing.T) {
 	if instr := s2.InitializeResult().Instructions; !strings.HasSuffix(instr, "\n\nProjects: App") {
 		t.Fatalf("instructions: %s", instr)
 	}
-	mustContain(t, "list", mustCall(t, s2, "get_project", nil), "- App: The web app for customers.")
+	mustContain(t, "list", mustCall(t, s2, "get_project", nil), "- App: The web app for all customers.")
 
 	// Admin API: the same project, a conflict on a stale base, history.
 	base := "/api/v1/lanes/" + h.laneID + "/projects"
@@ -104,23 +111,23 @@ func TestProjects(t *testing.T) {
 	if hasSymlink {
 		wantLocs = 2
 	}
-	if view.Revision != 4 || len(view.Locations) != wantLocs || view.Locations[0].Info == nil || view.Locations[0].Info.Branch != "main" || view.Locations[0].Info.Commit != "1234567" || view.UpdatedByName != "a" {
+	if view.Revision != 5 || len(view.Locations) != wantLocs || view.Locations[0].Info == nil || view.Locations[0].Info.Branch != "main" || view.Locations[0].Info.Commit != "1234567" || view.UpdatedByName != "a" {
 		t.Fatalf("admin view: %+v", view)
 	}
 	if hasSymlink && view.Locations[1].Info.RealPath == "" {
 		t.Fatalf("expected real_path on symlink location: %+v", view.Locations[1].Info)
 	}
-	h.api(http.MethodPatch, base+"/"+view.ID, map[string]any{"context": "x", "base_revision": 3}, nil, http.StatusConflict)
-	h.api(http.MethodPatch, base+"/"+view.ID, map[string]any{"name": "Shop", "base_revision": 4}, &view, http.StatusOK)
+	h.api(http.MethodPatch, base+"/"+view.ID, map[string]any{"context": "x", "base_revision": 4}, nil, http.StatusConflict)
+	h.api(http.MethodPatch, base+"/"+view.ID, map[string]any{"name": "Shop", "base_revision": 5}, &view, http.StatusOK)
 	h.api(http.MethodPatch, base+"/"+view.ID, map[string]any{"locations": []map[string]string{{"machine_id": "mch_nope", "path": "/x"}}}, nil, http.StatusBadRequest)
 	var revs []map[string]any
 	h.api(http.MethodGet, base+"/shop/revisions", nil, &revs, http.StatusOK)
-	if len(revs) != 5 || revs[0]["name"] != "Shop" || revs[4]["updated_by_name"] != "a" {
+	if len(revs) != 6 || revs[0]["name"] != "Shop" || revs[5]["updated_by_name"] != "a" {
 		t.Fatalf("revisions: %v", revs)
 	}
 	var list []ProjectSummary
 	h.api(http.MethodGet, base, nil, &list, http.StatusOK)
-	if len(list) != 1 || list[0].Summary != "The web app for customers." || list[0].Locations[0].MachineName != "alpha" {
+	if len(list) != 1 || list[0].Summary != "The web app for all customers." || list[0].Locations[0].MachineName != "alpha" {
 		t.Fatalf("list: %+v", list)
 	}
 	var audit []map[string]any
@@ -211,4 +218,19 @@ func TestInspectCache(t *testing.T) {
 	if _, ok := c.get("ln1", "m2", "/repo"); ok {
 		t.Fatal("expired entry must not be returned")
 	}
+}
+
+func TestLargeProjectPagination(t *testing.T) {
+	h := newHarness(t)
+	s := h.mcpClient(h.access)
+
+	bigCtx := "# Big\n" + strings.Repeat("项目架构与规范说明行。\n", 400) + "TAIL_MARKER\n"
+	mustCall(t, s, "update_project", map[string]any{"project": "BigProj", "create": true, "context": bigCtx})
+	p1 := mustCall(t, s, "get_project", map[string]any{"project": "BigProj"})
+	if len(p1) > 10_000 {
+		t.Fatalf("get_project exceeded 10KB inline ceiling: %d bytes", len(p1))
+	}
+	mustContain(t, "big project page 1", p1, "begin context (bytes 0-", `get_project(project="BigProj", offset=`)
+	p2 := mustCall(t, s, "get_project", map[string]any{"project": "BigProj", "offset": 7000})
+	mustContain(t, "big project page 2", p2, "TAIL_MARKER")
 }

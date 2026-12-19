@@ -18,8 +18,8 @@ import (
 // Todo limits.
 const (
 	MaxTodoTitle     = 160
-	MaxTodoBody      = 20 << 10 // bytes; same ceiling as project context
-	MaxTodoNote      = 4 << 10  // bytes per progress note
+	MaxTodoBody      = 40 << 10 // bytes; same ceiling as project context (accommodates CJK UTF-8)
+	MaxTodoNote      = 12 << 10 // bytes per progress note
 	MaxTodoTags      = 10
 	MaxTodoTagLen    = 32
 	TodoHistoryLimit = 10
@@ -127,6 +127,25 @@ type TodoCounts struct {
 	Open       int `json:"open"`
 	InProgress int `json:"in_progress"`
 	Blocked    int `json:"blocked"`
+}
+
+// Summary returns the first non-heading content line of the todo's body,
+// useful for compact list previews.
+func (t Todo) Summary() string {
+	for _, raw := range strings.Split(t.Body, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "```") || strings.HasPrefix(line, "---") {
+			continue
+		}
+		line = strings.TrimLeft(line, "-*+ ")
+		if strings.HasPrefix(line, "[ ] ") || strings.HasPrefix(line, "[x] ") || strings.HasPrefix(line, "[X] ") {
+			line = strings.TrimSpace(line[4:])
+		}
+		if line != "" {
+			return line
+		}
+	}
+	return ""
 }
 
 // ChecklistProgress counts GFM task list items (- [ ] / - [x]) in Markdown,
@@ -343,8 +362,24 @@ func (s *Store) GetTodo(ctx context.Context, laneID, ref string) (Todo, error) {
 
 // CreateTodo creates a numbered todo at revision 1 and saves its initial snapshot.
 func (s *Store) CreateTodo(ctx context.Context, laneID string, td Todo, actor string) (Todo, error) {
+	created, _, err := s.CreateTodoWithNote(ctx, laneID, td, actor, "")
+	return created, err
+}
+
+// CreateTodoWithNote creates a numbered todo at revision 1 and, when noteBody
+// is non-empty, appends the initial note in the same transaction so note
+// validation errors never leave an orphan todo behind.
+func (s *Store) CreateTodoWithNote(ctx context.Context, laneID string, td Todo, actor, noteBody string) (Todo, *TodoNote, error) {
+	var cleanNote string
+	if strings.TrimSpace(noteBody) != "" {
+		var err error
+		cleanNote, err = validateNoteBody(noteBody)
+		if err != nil {
+			return Todo{}, nil, err
+		}
+	}
 	if err := td.Validate(); err != nil {
-		return Todo{}, err
+		return Todo{}, nil, err
 	}
 	now := time.Unix(s.unix(), 0)
 	td.ID = auth.NewID("tdo_")
@@ -372,7 +407,7 @@ func (s *Store) CreateTodo(ctx context.Context, laneID string, td Todo, actor st
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return Todo{}, err
+		return Todo{}, nil, err
 	}
 	defer tx.Rollback() //nolint:errcheck // No-op after commit.
 
@@ -380,10 +415,10 @@ func (s *Store) CreateTodo(ctx context.Context, laneID string, td Todo, actor st
 		var pname string
 		err := tx.QueryRowContext(ctx, "SELECT name FROM projects WHERE id = ? AND lane_id = ?", td.ProjectID, laneID).Scan(&pname)
 		if errors.Is(err, sql.ErrNoRows) {
-			return Todo{}, fmt.Errorf("project not found: %w", ErrNotFound)
+			return Todo{}, nil, fmt.Errorf("project not found: %w", ErrNotFound)
 		}
 		if err != nil {
-			return Todo{}, err
+			return Todo{}, nil, err
 		}
 		td.ProjectName = pname
 	}
@@ -393,7 +428,7 @@ func (s *Store) CreateTodo(ctx context.Context, laneID string, td Todo, actor st
 		INSERT INTO lane_todo_seq (lane_id, next_number) VALUES (?, 2)
 		ON CONFLICT(lane_id) DO UPDATE SET next_number = next_number + 1
 		RETURNING next_number - 1`, laneID).Scan(&num); err != nil {
-		return Todo{}, err
+		return Todo{}, nil, err
 	}
 	td.Number = num
 
@@ -408,12 +443,33 @@ func (s *Store) CreateTodo(ctx context.Context, laneID string, td Todo, actor st
 		td.Revision, td.ClaimedBy, nullUnix(td.StartedAt), nullUnix(td.CompletedAt),
 		td.CreatedAt.Unix(), td.CreatedBy, td.UpdatedAt.Unix(), td.UpdatedBy,
 	); err != nil {
-		return Todo{}, err
+		return Todo{}, nil, err
 	}
 	if err := saveTodoRevision(ctx, tx, td); err != nil {
-		return Todo{}, err
+		return Todo{}, nil, err
 	}
-	return td, tx.Commit()
+
+	var addedNote *TodoNote
+	if cleanNote != "" {
+		n := TodoNote{
+			ID:        auth.NewID("tdn_"),
+			TodoID:    td.ID,
+			Body:      cleanNote,
+			Actor:     actor,
+			CreatedAt: now,
+		}
+		if _, err := tx.ExecContext(ctx,
+			"INSERT INTO todo_notes (id, todo_id, body, actor, created_at) VALUES (?, ?, ?, ?, ?)",
+			n.ID, n.TodoID, n.Body, n.Actor, n.CreatedAt.Unix()); err != nil {
+			return Todo{}, nil, err
+		}
+		addedNote = &n
+		td.NoteCount = 1
+	}
+	if err := tx.Commit(); err != nil {
+		return Todo{}, nil, err
+	}
+	return td, addedNote, nil
 }
 
 // UpdateTodo applies change to a todo and optionally appends noteBody in the

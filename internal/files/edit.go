@@ -18,6 +18,29 @@ const (
 	maxLCSProduct   = 400_000
 )
 
+// ApplyEdits applies ordered unique substring replacements to before,
+// returning the resulting text or an error without partial changes.
+func ApplyEdits(before string, edits []protocol.FileEditOp, target string) (string, error) {
+	if len(edits) == 0 {
+		return "", errors.New("at least one edit is required")
+	}
+	if len(edits) > maxEditsPerCall {
+		return "", fmt.Errorf("at most %d edits per call", maxEditsPerCall)
+	}
+	cur := before
+	for i, ed := range edits {
+		if ed.OldText == "" {
+			return "", fmt.Errorf("edit %d: old_text must not be empty", i+1)
+		}
+		n := strings.Count(cur, ed.OldText)
+		if n != 1 {
+			return "", fmt.Errorf("edit %d: old_text occurs %d times in %s; it must occur exactly once", i+1, n, target)
+		}
+		cur = strings.Replace(cur, ed.OldText, ed.NewText, 1)
+	}
+	return cur, nil
+}
+
 // EditFile applies one or more unique substring replacements to a UTF-8 text
 // file atomically and returns a compact unified diff of the change.
 func EditFile(path string, edits []protocol.FileEditOp) (protocol.FileEditResult, error) {
@@ -49,16 +72,9 @@ func EditFile(path string, edits []protocol.FileEditOp) (protocol.FileEditResult
 	}
 
 	before := string(raw)
-	cur := before
-	for i, ed := range edits {
-		if ed.OldText == "" {
-			return protocol.FileEditResult{}, fmt.Errorf("edit %d: old_text must not be empty", i+1)
-		}
-		n := strings.Count(cur, ed.OldText)
-		if n != 1 {
-			return protocol.FileEditResult{}, fmt.Errorf("edit %d: old_text occurs %d times in %s; it must occur exactly once", i+1, n, path)
-		}
-		cur = strings.Replace(cur, ed.OldText, ed.NewText, 1)
+	cur, err := ApplyEdits(before, edits, path)
+	if err != nil {
+		return protocol.FileEditResult{}, err
 	}
 	if len(cur) > MaxInline {
 		return protocol.FileEditResult{}, ErrTooLarge
@@ -78,7 +94,7 @@ func EditFile(path string, edits []protocol.FileEditOp) (protocol.FileEditResult
 		Path:    path,
 		Size:    int64(len(cur)),
 		Applied: len(edits),
-		Diff:    unifiedDiff(before, cur, 3),
+		Diff:    UnifiedDiff(before, cur, 3, maxDiffBytes),
 	}, nil
 }
 
@@ -98,11 +114,15 @@ func splitLines(s string) []string {
 	return lines
 }
 
-// unifiedDiff produces a compact unified diff with ctx lines of surrounding
-// context, capped at maxDiffBytes so large replacements do not flood output.
-func unifiedDiff(before, after string, ctx int) string {
+// UnifiedDiff produces a compact unified diff with ctx lines of surrounding
+// context, capped at maxBytes (defaulting to maxDiffBytes) so large
+// replacements do not flood output.
+func UnifiedDiff(before, after string, ctx, maxBytes int) string {
 	if before == after {
 		return ""
+	}
+	if maxBytes <= 0 {
+		maxBytes = maxDiffBytes
 	}
 	a := splitLines(before)
 	b := splitLines(after)
@@ -136,7 +156,7 @@ func unifiedDiff(before, after string, ctx int) string {
 		ops = append(ops, diffOp{' ', a[i]})
 	}
 
-	return formatHunks(ops, ctx)
+	return formatHunks(ops, ctx, maxBytes)
 }
 
 func lcsDiff(a, b []string) []diffOp {
@@ -182,7 +202,7 @@ func lcsDiff(a, b []string) []diffOp {
 	return ops
 }
 
-func formatHunks(ops []diffOp, ctx int) string {
+func formatHunks(ops []diffOp, ctx, maxBytes int) string {
 	type span struct{ start, end int }
 	var hunks []span
 	for i, op := range ops {
@@ -223,7 +243,7 @@ func formatHunks(ops []diffOp, ctx int) string {
 		fmt.Fprintf(&b, "@@ -%d,%d +%d,%d @@\n", oStart, oCount, nStart, nCount)
 		for _, op := range ops[h.start:h.end] {
 			line := string(op.kind) + op.line + "\n"
-			if b.Len()+len(line) > maxDiffBytes {
+			if b.Len()+len(line) > maxBytes {
 				b.WriteString("… (diff truncated)\n")
 				return b.String()
 			}

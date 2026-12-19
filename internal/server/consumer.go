@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jtsang4/lanesh/internal/files"
 	"github.com/jtsang4/lanesh/internal/mcp"
 	"github.com/jtsang4/lanesh/internal/protocol"
 	"github.com/jtsang4/lanesh/internal/store"
@@ -604,8 +605,13 @@ func (s *Server) cUpdateProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "project is required")
 		return
 	}
-	if in.Context != "" && (in.OldText != "" || in.NewText != "") {
-		writeError(w, http.StatusBadRequest, "use context, or old_text/new_text, not both")
+	hasTextEdit := in.OldText != "" || in.NewText != "" || len(in.Edits) > 0
+	if in.Context != "" && hasTextEdit {
+		writeError(w, http.StatusBadRequest, "use context, or old_text/new_text/edits, not both")
+		return
+	}
+	if len(in.Edits) > 0 && (in.OldText != "" || in.NewText != "") {
+		writeError(w, http.StatusBadRequest, "use old_text/new_text, or edits, not both")
 		return
 	}
 	add := make([]store.Location, 0, len(in.AddLocations))
@@ -624,7 +630,7 @@ func (s *Server) cUpdateProject(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if in.Create {
-		if in.OldText != "" {
+		if in.OldText != "" || len(in.Edits) > 0 {
 			writeError(w, http.StatusBadRequest, "a new project has no text to replace; give its context")
 			return
 		}
@@ -665,10 +671,19 @@ func (s *Server) cUpdateProject(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case in.Context != "":
 			if in.Revision == 0 {
-				return fmt.Errorf("replacing the whole context needs revision (now %d), or use old_text/new_text", p.Revision)
+				return fmt.Errorf("replacing the whole context needs revision (now %d), or use old_text/new_text/edits", p.Revision)
 			}
 			p.Context = in.Context
 			changed = append(changed, "context replaced")
+		case len(in.Edits) > 0:
+			nextCtx, err := files.ApplyEdits(p.Context, in.Edits, "the context")
+			if err != nil {
+				return err
+			}
+			if nextCtx != p.Context {
+				p.Context = nextCtx
+				changed = append(changed, "context edited")
+			}
 		case in.OldText != "":
 			n := strings.Count(p.Context, in.OldText)
 			if n != 1 {

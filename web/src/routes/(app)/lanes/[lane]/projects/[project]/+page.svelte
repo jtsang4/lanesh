@@ -28,7 +28,7 @@
 	let { params }: PageProps = $props();
 
 	/** Keep in step with store.MaxProjectContext. */
-	const MAX_CONTEXT = 20 << 10;
+	const MAX_CONTEXT = 40 << 10;
 
 	let project = $state.raw<Project | null>(null);
 	let error = $state.raw<unknown>(null);

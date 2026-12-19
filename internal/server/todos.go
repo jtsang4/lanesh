@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jtsang4/lanesh/internal/files"
 	"github.com/jtsang4/lanesh/internal/mcp"
 	"github.com/jtsang4/lanesh/internal/store"
 )
@@ -26,6 +27,10 @@ func (b backend) GetTodo(ctx context.Context, laneID, ref string) (store.Todo, e
 
 func (b backend) CreateTodo(ctx context.Context, laneID string, td store.Todo, actor string) (store.Todo, error) {
 	return b.s.store.CreateTodo(ctx, laneID, td, actor)
+}
+
+func (b backend) CreateTodoWithNote(ctx context.Context, laneID string, td store.Todo, actor, noteBody string) (store.Todo, *store.TodoNote, error) {
+	return b.s.store.CreateTodoWithNote(ctx, laneID, td, actor, noteBody)
 }
 
 func (b backend) UpdateTodo(ctx context.Context, laneID, ref string, base int, actor, noteBody string, change func(*store.Todo) error) (store.Todo, *store.TodoNote, error) {
@@ -323,14 +328,9 @@ func (s *Server) apiCreateTodo(w http.ResponseWriter, r *http.Request) {
 	if body.Tags != nil {
 		td.Tags = *body.Tags
 	}
-	created, err := s.store.CreateTodo(r.Context(), l.ID, td, "admin")
+	created, _, err := s.store.CreateTodoWithNote(r.Context(), l.ID, td, "admin", body.Note)
 	if !s.todoErr(w, err) {
 		return
-	}
-	if strings.TrimSpace(body.Note) != "" {
-		if updated, _, nerr := s.store.UpdateTodo(r.Context(), l.ID, created.ID, 0, "admin", body.Note, nil); nerr == nil {
-			created = updated
-		}
 	}
 	s.audit(r.Context(), store.AuditEntry{
 		LaneID: l.ID, Actor: "admin", Action: "todo.create",
@@ -630,8 +630,13 @@ func (s *Server) cUpdateTodo(w http.ResponseWriter, r *http.Request) {
 	if !decodeConsumer(w, r, &in) {
 		return
 	}
-	if in.Body != "" && (in.OldText != "" || in.NewText != "") {
-		writeError(w, http.StatusBadRequest, "use body, or old_text/new_text, not both")
+	hasTextEdit := in.OldText != "" || in.NewText != "" || len(in.Edits) > 0
+	if in.Body != "" && hasTextEdit {
+		writeError(w, http.StatusBadRequest, "use body, or old_text/new_text/edits, not both")
+		return
+	}
+	if len(in.Edits) > 0 && (in.OldText != "" || in.NewText != "") {
+		writeError(w, http.StatusBadRequest, "use old_text/new_text, or edits, not both")
 		return
 	}
 	var projectID string
@@ -652,7 +657,7 @@ func (s *Server) cUpdateTodo(w http.ResponseWriter, r *http.Request) {
 
 	ref := strings.TrimSpace(in.ID)
 	if ref == "" {
-		if in.OldText != "" {
+		if in.OldText != "" || len(in.Edits) > 0 {
 			writeError(w, http.StatusBadRequest, "a new todo has no body to replace; pass body or new_text")
 			return
 		}
@@ -664,17 +669,10 @@ func (s *Server) cUpdateTodo(w http.ResponseWriter, r *http.Request) {
 			Priority:  strings.ToLower(strings.TrimSpace(in.Priority)),
 			Tags:      in.Tags,
 		}
-		created, err := s.store.CreateTodo(r.Context(), c.laneID, td, c.keyID)
+		created, _, err := s.store.CreateTodoWithNote(r.Context(), c.laneID, td, c.keyID, in.Note)
 		s.cAudit(r.Context(), c, "todo.create", "", todoAuditDetail(created, nil), err)
 		if !s.todoErr(w, err) {
 			return
-		}
-		if strings.TrimSpace(in.Note) != "" {
-			if updated, _, nerr := s.store.UpdateTodo(r.Context(), c.laneID, created.ID, 0, c.keyID, in.Note, nil); nerr == nil {
-				created = updated
-			} else if !s.todoErr(w, nerr) {
-				return
-			}
 		}
 		detail, err := s.todoDetailView(r.Context(), created)
 		if err != nil {
@@ -719,11 +717,20 @@ func (s *Server) cUpdateTodo(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case in.Body != "":
 			if in.Revision == 0 {
-				return fmt.Errorf("replacing the whole body needs revision (now %d), or use old_text/new_text", t.Revision)
+				return fmt.Errorf("replacing the whole body needs revision (now %d), or use old_text/new_text/edits", t.Revision)
 			}
 			if in.Body != t.Body {
 				t.Body = in.Body
 				changed = append(changed, "body replaced")
+			}
+		case len(in.Edits) > 0:
+			nextBody, err := files.ApplyEdits(t.Body, in.Edits, "the body")
+			if err != nil {
+				return err
+			}
+			if nextBody != t.Body {
+				t.Body = nextBody
+				changed = append(changed, "body edited")
 			}
 		case in.OldText != "":
 			n := strings.Count(t.Body, in.OldText)

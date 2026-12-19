@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jtsang4/lanesh/internal/files"
 	"github.com/jtsang4/lanesh/internal/protocol"
 	"github.com/jtsang4/lanesh/internal/store"
 )
@@ -43,6 +44,7 @@ type Projects interface {
 // GetProjectInput selects a project.
 type GetProjectInput struct {
 	Project string `json:"project,omitempty" jsonschema:"name; omit to list"`
+	Offset  int    `json:"offset,omitempty" jsonschema:"context byte offset"`
 }
 
 func (t *Tools) getProject(ctx context.Context, c caller, in GetProjectInput) (*text, error) {
@@ -59,33 +61,48 @@ func (t *Tools) getProject(ctx context.Context, c caller, in GetProjectInput) (*
 	var out text
 	out.line("[lanesh] project %q (revision %d, updated %s by %s)", p.Name, p.Revision,
 		p.UpdatedAt.UTC().Format("2006-01-02 15:04 UTC"), t.backend.ActorName(ctx, c.laneID, p.UpdatedBy))
-	writeLocations(&out, t.backend.InspectLocations(ctx, c.laneID, p.Locations))
+	if in.Offset <= 0 {
+		writeLocations(&out, t.backend.InspectLocations(ctx, c.laneID, p.Locations))
+	}
 	if strings.TrimSpace(p.Context) == "" {
 		out.line("Context: empty. Add what an agent should know with update_project.")
 	} else {
-		out.line("[lanesh] begin context")
-		out.raw(p.Context)
+		budget := max(projectInlineBytes-out.b.Len(), 4096)
+		chunk, start, end := sliceText(p.Context, in.Offset, budget)
+		span := ""
+		if start > 0 || end < len(p.Context) {
+			span = fmt.Sprintf(" (bytes %d-%d of %d)", start, end, len(p.Context))
+		}
+		out.line("[lanesh] begin context%s", span)
+		if chunk != "" {
+			out.raw(chunk)
+		}
 		out.line("[lanesh] end context")
-	}
-	const projectTodoPreview = 10
-	if todos, total, err := t.backend.ListTodos(ctx, store.TodoFilter{
-		LaneID:    c.laneID,
-		ProjectID: p.ID,
-		Status:    store.TodoFilterActive,
-		Limit:     projectTodoPreview,
-	}); err == nil && total > 0 {
-		out.line("Active todos (%d):", total)
-		for _, td := range todos {
-			out.raw(t.formatTodoLine(ctx, c.laneID, td, false))
+		if end < len(p.Context) {
+			out.line("[lanesh] context continues: %d more bytes; read on with get_project(project=%q, offset=%d)", len(p.Context)-end, p.Name, end)
 		}
-		if total > len(todos) {
-			out.line("… and %d more (call get_todo(project=%q)).", total-len(todos), p.Name)
-		}
-		out.line("Read a todo with get_todo(id=%q) or add one with update_todo(project=%q, title=...).", fmt.Sprint(todos[0].Number), p.Name)
-	} else {
-		out.line("Active todos: none (add one with update_todo(project=%q, title=...)).", p.Name)
 	}
-	out.line("Change project with update_project (old_text/new_text, or context with revision %d).", p.Revision)
+	if in.Offset <= 0 {
+		const projectTodoPreview = 10
+		if todos, total, err := t.backend.ListTodos(ctx, store.TodoFilter{
+			LaneID:    c.laneID,
+			ProjectID: p.ID,
+			Status:    store.TodoFilterActive,
+			Limit:     projectTodoPreview,
+		}); err == nil && total > 0 {
+			out.line("Active todos (%d):", total)
+			for _, td := range todos {
+				out.raw(t.formatTodoLine(ctx, c.laneID, td, false))
+			}
+			if total > len(todos) {
+				out.line("… and %d more (call get_todo(project=%q)).", total-len(todos), p.Name)
+			}
+			out.line("Read a todo with get_todo(id=%q) or add one with update_todo(project=%q, title=...).", fmt.Sprint(todos[0].Number), p.Name)
+		} else {
+			out.line("Active todos: none (add one with update_todo(project=%q, title=...)).", p.Name)
+		}
+	}
+	out.line("Change project with update_project (old_text/new_text, edits, or context with revision %d).", p.Revision)
 	return &out, nil
 }
 
@@ -212,23 +229,28 @@ type LocationInput struct {
 
 // UpdateProjectInput creates or changes a project.
 type UpdateProjectInput struct {
-	Project         string          `json:"project"`
-	Create          bool            `json:"create,omitempty" jsonschema:"create new"`
-	Rename          string          `json:"rename,omitempty"`
-	OldText         string          `json:"old_text,omitempty" jsonschema:"unique text to replace"`
-	NewText         string          `json:"new_text,omitempty" jsonschema:"replacement (or append if no old_text)"`
-	Context         string          `json:"context,omitempty" jsonschema:"full Markdown (needs revision)"`
-	Revision        int             `json:"revision,omitempty" jsonschema:"expected revision"`
-	AddLocations    []LocationInput `json:"add_locations,omitempty"`
-	RemoveLocations []LocationInput `json:"remove_locations,omitempty"`
+	Project         string                `json:"project"`
+	Create          bool                  `json:"create,omitempty" jsonschema:"create new"`
+	Rename          string                `json:"rename,omitempty"`
+	OldText         string                `json:"old_text,omitempty" jsonschema:"unique text to replace"`
+	NewText         string                `json:"new_text,omitempty" jsonschema:"replacement (or append)"`
+	Edits           []protocol.FileEditOp `json:"edits,omitempty" jsonschema:"atomic [{old_text, new_text}]"`
+	Context         string                `json:"context,omitempty" jsonschema:"full Markdown (needs revision)"`
+	Revision        int                   `json:"revision,omitempty" jsonschema:"expected revision"`
+	AddLocations    []LocationInput       `json:"add_locations,omitempty"`
+	RemoveLocations []LocationInput       `json:"remove_locations,omitempty"`
 }
 
 func (t *Tools) updateProject(ctx context.Context, c caller, in UpdateProjectInput) (*text, error) {
 	if strings.TrimSpace(in.Project) == "" {
 		return nil, errors.New("project is required")
 	}
-	if in.Context != "" && (in.OldText != "" || in.NewText != "") {
-		return nil, errors.New("use context, or old_text/new_text, not both")
+	hasTextEdit := in.OldText != "" || in.NewText != "" || len(in.Edits) > 0
+	if in.Context != "" && hasTextEdit {
+		return nil, errors.New("use context, or old_text/new_text/edits, not both")
+	}
+	if len(in.Edits) > 0 && (in.OldText != "" || in.NewText != "") {
+		return nil, errors.New("use old_text/new_text, or edits, not both")
 	}
 	add, err := t.resolveLocations(ctx, c, in.AddLocations)
 	if err != nil {
@@ -238,7 +260,7 @@ func (t *Tools) updateProject(ctx context.Context, c caller, in UpdateProjectInp
 	var out text
 
 	if in.Create {
-		if in.OldText != "" {
+		if in.OldText != "" || len(in.Edits) > 0 {
 			return nil, errors.New("a new project has no text to replace; give its context")
 		}
 		p := store.Project{Name: in.Project, Context: in.Context + in.NewText, Locations: add}
@@ -275,9 +297,11 @@ func (t *Tools) updateProject(ctx context.Context, c caller, in UpdateProjectInp
 		names = t.backend.MachineNames(ctx, c.laneID, ids)
 	}
 	var changed []string
+	var beforeCtx, afterCtx string
 	before := 0
 	p, err := t.backend.UpdateProject(ctx, c.laneID, in.Project, in.Revision, actor, func(p *store.Project) error {
 		before = p.Revision
+		beforeCtx = p.Context
 		changed = changed[:0]
 		if in.Rename != "" && strings.TrimSpace(in.Rename) != p.Name {
 			p.Name = in.Rename
@@ -286,10 +310,19 @@ func (t *Tools) updateProject(ctx context.Context, c caller, in UpdateProjectInp
 		switch {
 		case in.Context != "":
 			if in.Revision == 0 {
-				return fmt.Errorf("replacing the whole context needs the revision you read (now %d), or use old_text/new_text", p.Revision)
+				return fmt.Errorf("replacing the whole context needs the revision you read (now %d), or use old_text/new_text/edits", p.Revision)
 			}
 			p.Context = in.Context
 			changed = append(changed, "context replaced")
+		case len(in.Edits) > 0:
+			nextCtx, err := files.ApplyEdits(p.Context, in.Edits, "the context")
+			if err != nil {
+				return fmt.Errorf("%w (read it again with get_project)", err)
+			}
+			if nextCtx != p.Context {
+				p.Context = nextCtx
+				changed = append(changed, "context edited")
+			}
 		case in.OldText != "":
 			n := strings.Count(p.Context, in.OldText)
 			if n != 1 {
@@ -321,6 +354,7 @@ func (t *Tools) updateProject(ctx context.Context, c caller, in UpdateProjectInp
 		if added > 0 {
 			changed = append(changed, plural(added, "location added", "locations added"))
 		}
+		afterCtx = p.Context
 		return nil
 	})
 	if errors.Is(err, store.ErrNotFound) {
@@ -341,6 +375,13 @@ func (t *Tools) updateProject(ctx context.Context, c caller, in UpdateProjectInp
 	}
 	t.auditProject(ctx, c, "project.update", p.Name, p.Revision, changed, nil)
 	out.line("[lanesh] project %q saved as revision %d: %s.", p.Name, p.Revision, strings.Join(changed, ", "))
+	if beforeCtx != afterCtx {
+		if diff := files.UnifiedDiff(beforeCtx, afterCtx, 2, editDiffBytes); diff != "" {
+			out.line("[lanesh] begin diff")
+			out.raw(diff)
+			out.line("[lanesh] end diff")
+		}
+	}
 	return &out, nil
 }
 

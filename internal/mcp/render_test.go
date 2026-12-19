@@ -218,3 +218,21 @@ func TestWriteTreeHintBase(t *testing.T) {
 		t.Fatalf("windows collapsed hint = %s", winOut.String())
 	}
 }
+
+func TestSliceTextUTF8AndNewlines(t *testing.T) {
+	cjk := "第一行内容\n第二行内容\n第三行内容\n"
+	chunk, start, end := sliceText(cjk, 0, 20)
+	if start != 0 || chunk != "第一行内容\n" || end != len("第一行内容\n") {
+		t.Fatalf("newline snap: chunk=%q start=%d end=%d", chunk, start, end)
+	}
+	// Mid-rune offset advances cleanly to the next rune.
+	chunk2, start2, _ := sliceText("你好世界", 1, 4)
+	if start2 != 3 || chunk2 != "好" {
+		t.Fatalf("mid-rune slice: chunk=%q start=%d", chunk2, start2)
+	}
+	// Tiny maxBytes smaller than a 3-byte rune still advances by 1 full rune.
+	chunk3, start3, end3 := sliceText("你好", 0, 1)
+	if start3 != 0 || end3 != 3 || chunk3 != "你" {
+		t.Fatalf("tiny maxBytes: chunk=%q start=%d end=%d", chunk3, start3, end3)
+	}
+}

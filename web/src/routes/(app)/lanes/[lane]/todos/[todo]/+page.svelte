@@ -34,7 +34,7 @@
 	let { params }: PageProps = $props();
 
 	/** Keep in step with store.MaxTodoBody. */
-	const MAX_BODY = 20 << 10;
+	const MAX_BODY = 40 << 10;
 
 	let todo = $state.raw<TodoDetail | null>(null);
 	let error = $state.raw<unknown>(null);

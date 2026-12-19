@@ -60,7 +60,7 @@ func TestTodosEndToEnd(t *testing.T) {
 		"new_text": "- [x] Add backoff",
 		"note":     "Started implementation on macbook-pro",
 	})
-	mustContain(t, "claim and edit", out, "todo #1 saved (revision 2): status open -> in_progress, body edited, note added")
+	mustContain(t, "claim and edit", out, "todo #1 saved (revision 2): status open -> in_progress, body edited, note added", "[lanesh] begin diff", "-- [ ] Add backoff", "+- [x] Add backoff")
 
 	// Agent B touches #1 while Agent A has it in_progress -> receives explicit claim warning.
 	out = mustCall(t, sB, "update_todo", map[string]any{
@@ -177,4 +177,59 @@ func TestTodosEndToEnd(t *testing.T) {
 	if len(audits) != 1 {
 		t.Fatalf("expected 1 todo.note audit entry, got %d", len(audits))
 	}
+}
+
+func TestTodoSectionsEditsAndAtomicCreate(t *testing.T) {
+	h := newHarness(t)
+	s := h.mcpClient(h.access)
+
+	// Atomic create + invalid note (> MaxTodoNote) must NOT leave an orphan todo behind.
+	if _, errText := call(t, s, "update_todo", map[string]any{
+		"title": "Should not exist",
+		"note":  strings.Repeat("x", store.MaxTodoNote+1),
+	}); !strings.Contains(errText, "limit is") {
+		t.Fatalf("expected note limit error, got: %q", errText)
+	}
+	if _, errText := call(t, s, "get_todo", map[string]any{"id": "1"}); !strings.Contains(errText, "no todo") {
+		t.Fatalf("failed create+note must not create todo #1, got: %q", errText)
+	}
+
+	// Create a large CJK todo with a 6KB note (> old 4KB cap, < new 12KB cap).
+	longBody := "## Scope\n第一段核心目标摘要。\n\n" + strings.Repeat("中文详情行：说明上下文链路与验收口径。\n", 260)
+	mustContain(t, "create #1", mustCall(t, s, "update_todo", map[string]any{
+		"title": "Large CJK spec todo",
+		"body":  longBody,
+		"note":  strings.Repeat("汉", 2000),
+	}), "created todo #1")
+
+	// List view includes compact body summary snippet.
+	mustContain(t, "list summary", mustCall(t, s, "get_todo", nil), "Large CJK spec todo", "第一段核心目标摘要")
+
+	// Batch atomic edits return a compact unified diff.
+	editOut := mustCall(t, s, "update_todo", map[string]any{
+		"id": "1",
+		"edits": []map[string]string{
+			{"old_text": "## Scope", "new_text": "## Scope & Goals"},
+			{"old_text": "第一段核心目标摘要。", "new_text": "第一段核心目标摘要（已更新）。"},
+		},
+		"note": "Second progress note after batch edit",
+	})
+	mustContain(t, "batch edit diff", editOut, "todo #1 saved (revision 2): body edited, note added", "[lanesh] begin diff", "-## Scope", "+## Scope & Goals", "+第一段核心目标摘要（已更新）。")
+
+	// Default get_todo(id) stays under 10KB inline ceiling and provides continuation hints.
+	allOut := mustCall(t, s, "get_todo", map[string]any{"id": "1"})
+	if len(allOut) > 10_000 {
+		t.Fatalf("get_todo(all) exceeded 10KB inline ceiling: %d bytes", len(allOut))
+	}
+	mustContain(t, "large todo all pagination hints", allOut, `section="body"`, "Second progress note")
+
+	// section=meta, section=body, and section=notes (forward & negative tail) all work.
+	metaOut := mustCall(t, s, "get_todo", map[string]any{"id": "1", "section": "meta"})
+	mustContain(t, "todo meta", metaOut, `section="body"`, "Notes: 2; latest", "Second progress note")
+	bodyPage := mustCall(t, s, "get_todo", map[string]any{"id": "1", "section": "body", "offset": 4000, "limit": 2000})
+	mustContain(t, "todo body page", bodyPage, "begin body (bytes ", "中文详情行")
+	notesEarly := mustCall(t, s, "get_todo", map[string]any{"id": "1", "section": "notes", "offset": 0, "limit": 1})
+	mustContain(t, "todo earliest note reachable", notesEarly, "Notes (1-1 of 2):", "汉汉汉", `section="notes", offset=1`)
+	notesLatest := mustCall(t, s, "get_todo", map[string]any{"id": "1", "section": "notes", "offset": -1})
+	mustContain(t, "todo tail note", notesLatest, "Notes (2-2 of 2):", "Second progress note", `offset=0`)
 }

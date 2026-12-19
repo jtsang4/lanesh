@@ -17,7 +17,7 @@ import (
 // Limits for projects.
 const (
 	MaxProjectName      = 64
-	MaxProjectContext   = 20 << 10 // bytes; an agent reads the whole context at once
+	MaxProjectContext   = 40 << 10 // bytes; accommodates CJK UTF-8
 	MaxProjectLocations = 20
 	MaxLocationPath     = 1024
 	// ProjectHistoryLimit is how many revisions of a project are kept.

@@ -28,12 +28,15 @@ const EndMarker = "[lanesh] end of result"
 // Budgets, in estimated tokens or bytes. Defaults stay safely below the ~10 KB
 // inline ceiling of clients that spill larger MCP tool results to disk.
 const (
-	resultBudget    = 7000    // a whole result, in estimated tokens
-	skillsBudget    = 2800    // the skill list inside describe_machine, in estimated tokens
-	descMaxRunes    = 140     // skill descriptions in lists
-	fileReadBudget  = 8 << 10 // default bytes read from a file or job at once
-	execMaxOutput   = 8_000   // combined stdout+stderr bytes shown inline by exec
-	grepResultBytes = 8_500   // inline byte cap for grep match lines
+	resultBudget       = 7000    // a whole result, in estimated tokens
+	skillsBudget       = 2800    // the skill list inside describe_machine, in estimated tokens
+	descMaxRunes       = 140     // skill descriptions in lists
+	fileReadBudget     = 8 << 10 // default bytes read from a file or job at once
+	execMaxOutput      = 8_000   // combined stdout+stderr bytes shown inline by exec
+	grepResultBytes    = 8_500   // inline byte cap for grep match lines
+	todoInlineBytes    = 8_500   // inline byte cap for get_todo(id)
+	projectInlineBytes = 8_000   // inline byte cap for project context in get_project
+	editDiffBytes      = 3 << 10 // max unified diff bytes returned by update_todo / update_project
 )
 
 // estimateTokens approximates the token count of s: about four ASCII
@@ -106,6 +109,38 @@ func size(n int64) string {
 	default:
 		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
 	}
+}
+
+// sliceText returns up to maxBytes of s starting at byte offset, aligned to
+// UTF-8 rune boundaries and snapping the end back to a newline when one lies
+// in the second half of the slice.
+func sliceText(s string, offset, maxBytes int) (chunk string, start, end int) {
+	if offset < 0 {
+		offset = 0
+	}
+	if offset >= len(s) {
+		return "", len(s), len(s)
+	}
+	start = offset
+	for start < len(s) && s[start]&0xC0 == 0x80 {
+		start++
+	}
+	if maxBytes <= 0 || start+maxBytes >= len(s) {
+		return s[start:], start, len(s)
+	}
+	end = start + maxBytes
+	for end > start && s[end]&0xC0 == 0x80 {
+		end--
+	}
+	if end == start {
+		_, w := utf8.DecodeRuneInString(s[start:])
+		end = start + w
+		return s[start:end], start, end
+	}
+	if nl := strings.LastIndexByte(s[start:end], '\n'); nl >= (end-start)/2 {
+		end = start + nl + 1
+	}
+	return s[start:end], start, end
 }
 
 func plural(n int, one, many string) string {
