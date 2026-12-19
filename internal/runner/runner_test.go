@@ -3,11 +3,14 @@ package runner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -453,5 +456,192 @@ func TestResolveStreamOffsetWrappedMidRune(t *testing.T) {
 	}
 	if got := ClampMillis(-100, MaxWait); got != 0 {
 		t.Fatalf("ClampMillis(-100, MaxWait) = %v, want 0", got)
+	}
+}
+
+func fillSyntheticRunning(m *Manager, count int) []string {
+	ids := make([]string, count)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range count {
+		id := fmt.Sprintf("job_synth_%d", i)
+		ids[i] = id
+		m.jobs[id] = &job{
+			id:      id,
+			started: time.Now(),
+			status:  protocol.JobRunning,
+			done:    make(chan struct{}),
+			stdout:  newRing(64),
+			stderr:  newRing(64),
+		}
+	}
+	return ids
+}
+
+func TestStartConcurrentMaxRunningAndSlotRecovery(t *testing.T) {
+	m := NewManager(Options{})
+	echo, _, _, sleep, _ := cmds()
+	synth := fillSyntheticRunning(m, MaxRunning-1)
+	defer func() {
+		m.mu.Lock()
+		for _, id := range synth {
+			delete(m.jobs, id)
+		}
+		m.mu.Unlock()
+	}()
+
+	// Failed Start (non-existent working directory) must release its reserved slot.
+	badDir := filepath.Join(t.TempDir(), "missing")
+	if _, err := m.Start(context.Background(), protocol.ExecParams{Command: echo}, badDir); err == nil || errors.Is(err, ErrTooMany) {
+		t.Fatalf("expected start failure (not ErrTooMany), got %v", err)
+	}
+	m.mu.Lock()
+	pending := m.pending
+	m.mu.Unlock()
+	if pending != 0 {
+		t.Fatalf("pending = %d after failed start, want 0", pending)
+	}
+
+	// Synchronized concurrent Start calls must never admit more than MaxRunning.
+	const callers = 16
+	gate := make(chan struct{})
+	var wg sync.WaitGroup
+	var admitted, rejected atomic.Int32
+	startedIDs := make(chan string, callers)
+	for range callers {
+		wg.Go(func() {
+			<-gate
+			st, err := m.Start(context.Background(), protocol.ExecParams{Command: sleep, Background: true}, "")
+			switch {
+			case err == nil:
+				admitted.Add(1)
+				startedIDs <- st.JobID
+			case errors.Is(err, ErrTooMany):
+				rejected.Add(1)
+			default:
+				t.Errorf("unexpected Start error: %v", err)
+			}
+		})
+	}
+	close(gate)
+	wg.Wait()
+	close(startedIDs)
+
+	if admitted.Load() != 1 || rejected.Load() != callers-1 {
+		t.Fatalf("admitted=%d rejected=%d, want 1 and %d", admitted.Load(), rejected.Load(), callers-1)
+	}
+	m.mu.Lock()
+	running := m.runningLocked()
+	m.mu.Unlock()
+	if running != MaxRunning {
+		t.Fatalf("running = %d, want %d", running, MaxRunning)
+	}
+	for id := range startedIDs {
+		_, _ = m.Kill(protocol.JobKillParams{JobID: id})
+	}
+}
+
+func TestShutdownFallbackAndKillLane(t *testing.T) {
+	_, _, _, sleep, _ := cmds()
+
+	// KillLane kills jobs in the target lane while leaving another lane running.
+	mLane := NewManager(Options{})
+	j1, err := mLane.Start(context.Background(), protocol.ExecParams{Command: sleep, Lane: "l1", Background: true}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	j2, err := mLane.Start(context.Background(), protocol.ExecParams{Command: sleep, Lane: "l2", Background: true}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = mLane.Kill(protocol.JobKillParams{JobID: j2.JobID}) })
+	mLane.KillLane("l1")
+	if got := mLane.List("l1", ""); len(got) != 1 || got[0].JobID != j1.JobID || got[0].Status != protocol.JobKilled {
+		t.Fatalf("lane l1 after KillLane = %+v", got)
+	}
+	if got := mLane.List("l2", ""); len(got) != 1 || got[0].Status != protocol.JobRunning {
+		t.Fatalf("lane l2 should still be running: %+v", got)
+	}
+
+	// Shutdown kills jobs even when j.group is nil and blocks subsequent Start calls.
+	m := NewManager(Options{})
+	sh, err := ResolveShell("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	argv := sh.Args(sleep)
+	cmd := exec.CommandContext(context.Background(), argv[0], argv[1:]...) //nolint:gosec // Test runs the resolved shell sleep command.
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	j := &job{
+		id:      "job_nogroup",
+		cmd:     cmd,
+		started: time.Now(),
+		status:  protocol.JobRunning,
+		done:    make(chan struct{}),
+		stdout:  newRing(64),
+		stderr:  newRing(64),
+	}
+	m.mu.Lock()
+	m.jobs[j.id] = j
+	m.mu.Unlock()
+	go m.wait(j, cmd)
+
+	m.Shutdown()
+	select {
+	case <-j.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Shutdown did not terminate job with nil procGroup")
+	}
+	if status, _, _ := j.state(); status != protocol.JobKilled {
+		t.Fatalf("status after Shutdown = %q, want %q", status, protocol.JobKilled)
+	}
+	if _, err := m.Start(context.Background(), protocol.ExecParams{Command: sleep, Background: true}, ""); err == nil {
+		t.Fatal("Start after Shutdown must fail")
+	}
+}
+
+func TestListZeroCopy(t *testing.T) {
+	const bufSize = 1 << 20
+	m := NewManager(Options{})
+	stdout, stderr := newRing(2*bufSize), newRing(2*bufSize)
+	chunk := []byte(strings.Repeat("x", bufSize))
+	_, _ = stdout.Write(chunk)
+	_, _ = stderr.Write(chunk)
+
+	if text, total, trunc := inline(stdout, "job_zc", "stdout", 0); text != "" || total != bufSize || !trunc {
+		t.Fatalf("inline(0) = (%q, %d, %v), want (\"\", %d, true)", text, total, trunc, bufSize)
+	}
+
+	m.mu.Lock()
+	m.jobs["job_zc"] = &job{
+		id:      "job_zc",
+		started: time.Now(),
+		status:  protocol.JobRunning,
+		done:    make(chan struct{}),
+		stdout:  stdout,
+		stderr:  stderr,
+	}
+	m.mu.Unlock()
+
+	got := m.List("", "")
+	if len(got) != 1 || got[0].StdoutBytes != bufSize || got[0].StderrBytes != bufSize ||
+		got[0].Stdout != "" || got[0].Stderr != "" || got[0].OutputTruncated {
+		t.Fatalf("List = %+v", got)
+	}
+
+	const iters = 100
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for range iters {
+		res := m.List("", "")
+		if len(res) != 1 || res[0].StdoutBytes != bufSize {
+			t.Fatalf("List = %+v", res)
+		}
+	}
+	runtime.ReadMemStats(&after)
+	if perCall := (after.TotalAlloc - before.TotalAlloc) / iters; perCall > 64<<10 {
+		t.Fatalf("List allocated %d bytes/call for %d bytes of buffered output", perCall, 2*bufSize)
 	}
 }

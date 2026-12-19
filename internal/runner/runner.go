@@ -60,9 +60,12 @@ type Options struct {
 
 // Manager owns running and recently finished jobs.
 type Manager struct {
-	opts Options
-	mu   sync.Mutex
-	jobs map[string]*job
+	opts    Options
+	mu      sync.Mutex
+	jobs    map[string]*job
+	pending int
+	closed  bool
+	laneGen map[string]uint64
 }
 
 // NewManager creates a Manager.
@@ -76,7 +79,7 @@ func NewManager(opts Options) *Manager {
 	if opts.Retention <= 0 {
 		opts.Retention = DefaultRetention
 	}
-	return &Manager{opts: opts, jobs: map[string]*job{}}
+	return &Manager{opts: opts, jobs: map[string]*job{}, laneGen: map[string]uint64{}}
 }
 
 type job struct {
@@ -116,13 +119,33 @@ func (m *Manager) Start(ctx context.Context, p protocol.ExecParams, dir string) 
 	if strings.TrimSpace(p.Command) == "" {
 		return protocol.JobStatus{}, errors.New("command is empty")
 	}
-	if m.running() >= MaxRunning {
-		return protocol.JobStatus{}, ErrTooMany
-	}
 	sh, err := ResolveShell(p.Shell)
 	if err != nil {
 		return protocol.JobStatus{}, err
 	}
+	m.mu.Lock()
+	m.gcLocked()
+	if m.closed {
+		m.mu.Unlock()
+		return protocol.JobStatus{}, errors.New("runner is shutting down")
+	}
+	if m.runningLocked()+m.pending >= MaxRunning {
+		m.mu.Unlock()
+		return protocol.JobStatus{}, ErrTooMany
+	}
+	m.pending++
+	gen := m.laneGen[p.Lane]
+	m.mu.Unlock()
+
+	reserved := true
+	defer func() {
+		if reserved {
+			m.mu.Lock()
+			m.pending--
+			m.mu.Unlock()
+		}
+	}()
+
 	argv := sh.Args(p.Command)
 	// Jobs outlive the request that started them, so they are not bound to ctx.
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), argv[0], argv[1:]...) //nolint:gosec // Executing commands is the purpose of the daemon.
@@ -158,11 +181,23 @@ func (m *Manager) Start(ctx context.Context, p protocol.ExecParams, dir string) 
 	}
 
 	m.mu.Lock()
-	m.gcLocked()
+	m.pending--
+	reserved = false
 	m.jobs[j.id] = j
+	abort := m.closed || m.laneGen[p.Lane] != gen
 	m.mu.Unlock()
 
 	go m.wait(j, cmd)
+
+	maxOut := p.MaxOutput
+	if maxOut <= 0 {
+		maxOut = DefaultMaxOutput
+	}
+	if abort {
+		j.closeStdin()
+		_, _ = m.Kill(protocol.JobKillParams{JobID: j.id})
+		return m.status(j, maxOut), nil
+	}
 
 	// Stdin is written asynchronously: a command that does not read it must
 	// not block the request beyond its timeout.
@@ -180,10 +215,6 @@ func (m *Manager) Start(ctx context.Context, p protocol.ExecParams, dir string) 
 		}
 	}()
 
-	maxOut := p.MaxOutput
-	if maxOut <= 0 {
-		maxOut = DefaultMaxOutput
-	}
 	if p.Background {
 		return m.status(j, maxOut), nil
 	}
@@ -257,10 +288,11 @@ func (m *Manager) wait(j *job, cmd *exec.Cmd) {
 // inline renders a stream for an exec result, keeping head and tail when the
 // output exceeds maxOut bytes (or an equivalent wide-character token budget).
 func inline(r *ring, jobID, stream string, maxOut int) (text string, total int64, truncated bool) {
-	data, total, dropped := r.Snapshot()
 	if maxOut <= 0 {
-		return "", total, len(data) > 0 || dropped > 0
+		total, _ = r.Bounds()
+		return "", total, total > 0
 	}
+	data, total, dropped := r.Snapshot()
 	limit := maxOut
 	// Cap wide-character (e.g. CJK) output by estimated tokens too: ~30% of
 	// byte budget corresponds to ~2,400 tokens for the 8,000-byte default,
@@ -708,6 +740,20 @@ func (m *Manager) Write(p protocol.JobWriteParams) error {
 	return nil
 }
 
+func killProcess(j *job, signal string) {
+	hard := signal == "" || signal == "KILL" || signal == "SIGKILL"
+	switch {
+	case j.group != nil && hard:
+		if err := j.group.kill(); err != nil && j.cmd != nil && j.cmd.Process != nil {
+			_ = j.cmd.Process.Kill()
+		}
+	case j.group != nil:
+		_ = j.group.signal(signal)
+	case j.cmd != nil && j.cmd.Process != nil:
+		_ = j.cmd.Process.Kill()
+	}
+}
+
 // Kill terminates a job's process tree.
 func (m *Manager) Kill(p protocol.JobKillParams) (protocol.JobStatus, error) {
 	j, err := m.get(p.JobID)
@@ -720,22 +766,14 @@ func (m *Manager) Kill(p protocol.JobKillParams) (protocol.JobStatus, error) {
 	j.mu.Lock()
 	j.killed = true
 	j.mu.Unlock()
-	hard := p.Signal == "" || p.Signal == "KILL" || p.Signal == "SIGKILL"
-	switch {
-	case j.group != nil && hard:
-		_ = j.group.kill()
-	case j.group != nil:
-		_ = j.group.signal(p.Signal)
-	default:
-		_ = j.cmd.Process.Kill()
-	}
+	killProcess(j, p.Signal)
 	select {
 	case <-j.done:
 	case <-time.After(5 * time.Second):
-		if j.group != nil {
-			_ = j.group.kill()
+		killProcess(j, "")
+		if j.cmd != nil && j.cmd.Process != nil {
+			_ = j.cmd.Process.Kill()
 		}
-		_ = j.cmd.Process.Kill()
 		select {
 		case <-j.done:
 		case <-time.After(10 * time.Second):
@@ -756,6 +794,7 @@ func (m *Manager) Lane(id string) (string, bool) {
 // KillLane kills the running jobs of a lane.
 func (m *Manager) KillLane(lane string) {
 	m.mu.Lock()
+	m.laneGen[lane]++
 	var ids []string
 	for id, j := range m.jobs {
 		if j.lane == lane {
@@ -792,21 +831,26 @@ func (m *Manager) List(lane, owner string) []protocol.JobStatus {
 // Shutdown kills all running jobs.
 func (m *Manager) Shutdown() {
 	m.mu.Lock()
+	m.closed = true
 	jobs := make([]*job, 0, len(m.jobs))
 	for _, j := range m.jobs {
 		jobs = append(jobs, j)
 	}
 	m.mu.Unlock()
 	for _, j := range jobs {
-		if status, _, _ := j.state(); status == protocol.JobRunning && j.group != nil {
-			_ = j.group.kill()
+		j.mu.Lock()
+		running := j.status == protocol.JobRunning
+		if running {
+			j.killed = true
+		}
+		j.mu.Unlock()
+		if running {
+			killProcess(j, "")
 		}
 	}
 }
 
-func (m *Manager) running() int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *Manager) runningLocked() int {
 	n := 0
 	for _, j := range m.jobs {
 		if status, _, _ := j.state(); status == protocol.JobRunning {

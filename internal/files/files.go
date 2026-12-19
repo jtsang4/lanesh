@@ -132,15 +132,18 @@ func ReadFileWithParams(path string, p protocol.FileReadParams) (protocol.FileRe
 		return protocol.FileReadResult{}, err
 	}
 	data := buf[:n]
+	truncated := offset+int64(n) < info.Size()
 	res := protocol.FileReadResult{
 		Path: path, Size: info.Size(), Offset: offset,
-		Truncated: offset+int64(n) < info.Size(),
+		Truncated: truncated,
 	}
-	if p.Encoding != protocol.EncodingBase64 && isText(data) {
-		res.Content, res.Encoding = string(trimPartialRune(data)), protocol.EncodingUTF8
-	} else {
-		res.Content, res.Encoding = base64.StdEncoding.EncodeToString(data), protocol.EncodingBase64
+	if p.Encoding != protocol.EncodingBase64 {
+		if text, ok := utf8TextPrefix(data, truncated); ok {
+			res.Content, res.Encoding = string(text), protocol.EncodingUTF8
+			return res, nil
+		}
 	}
+	res.Content, res.Encoding = base64.StdEncoding.EncodeToString(data), protocol.EncodingBase64
 	return res, nil
 }
 
@@ -169,8 +172,10 @@ func readFileLines(f *os.File, path string, totalSize int64, startLine, endLine 
 	}
 	var head [512]byte
 	hn, _ := f.ReadAt(head[:], 0)
-	if hn > 0 && !isText(head[:hn]) {
-		return protocol.FileReadResult{}, fmt.Errorf("%s is binary; use offset/limit instead of start_line/end_line", path)
+	if hn > 0 {
+		if _, ok := utf8TextPrefix(head[:hn], int64(hn) < totalSize); !ok {
+			return protocol.FileReadResult{}, fmt.Errorf("%s is binary; use offset/limit instead of start_line/end_line", path)
+		}
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return protocol.FileReadResult{}, err
@@ -194,8 +199,13 @@ func readFileLines(f *os.File, path string, totalSize int64, startLine, endLine 
 					hitBudget = true
 				} else {
 					if int64(len(line)) > limit {
-						trimmed := trimPartialRune([]byte(line[:limit]))
-						out.Write(trimmed)
+						if trimmed, ok := utf8TextPrefix([]byte(line[:limit]), true); ok {
+							out.Write(trimmed)
+						} else {
+							// Emit at least one complete rune so tiny byte limits still make progress.
+							_, size := utf8.DecodeRuneInString(line)
+							out.WriteString(line[:size])
+						}
 						lastLine = lineNum
 						hitBudget = true
 					} else {
@@ -234,16 +244,80 @@ func readFileLines(f *os.File, path string, totalSize int64, startLine, endLine 
 	return res, nil
 }
 
-func isText(b []byte) bool {
-	return bytes.IndexByte(b, 0) < 0 && utf8.Valid(trimPartialRune(b))
+// utf8TextPrefix validates b as NUL-free UTF-8. When allowPartial is true, a
+// genuine RFC 3629 incomplete UTF-8 sequence at the end of b is trimmed as long
+// as a non-empty valid prefix remains; invalid bytes are never dropped.
+func utf8TextPrefix(b []byte, allowPartial bool) ([]byte, bool) {
+	if bytes.IndexByte(b, 0) >= 0 {
+		return nil, false
+	}
+	if utf8.Valid(b) {
+		return b, true
+	}
+	if !allowPartial {
+		return nil, false
+	}
+	for k := 1; k < utf8.UTFMax && k < len(b); k++ {
+		prefix, tail := b[:len(b)-k], b[len(b)-k:]
+		if utf8.Valid(prefix) && isIncompleteUTF8Prefix(tail) {
+			return prefix, true
+		}
+	}
+	return nil, false
 }
 
-// trimPartialRune drops a UTF-8 sequence cut at the end of a partial read.
-func trimPartialRune(b []byte) []byte {
-	for i := 0; i < utf8.UTFMax && len(b) > 0 && !utf8.Valid(b); i++ {
-		b = b[:len(b)-1]
+// isIncompleteUTF8Prefix reports whether tail is a proper, valid RFC 3629
+// prefix of a multi-byte UTF-8 sequence.
+func isIncompleteUTF8Prefix(tail []byte) bool {
+	if len(tail) == 0 || len(tail) >= utf8.UTFMax {
+		return false
 	}
-	return b
+	b0 := tail[0]
+	var expected int
+	switch {
+	case b0 >= 0xC2 && b0 <= 0xDF:
+		expected = 2
+	case b0 >= 0xE0 && b0 <= 0xEF:
+		expected = 3
+	case b0 >= 0xF0 && b0 <= 0xF4:
+		expected = 4
+	default:
+		return false
+	}
+	if len(tail) >= expected {
+		return false
+	}
+	if len(tail) >= 2 {
+		b1 := tail[1]
+		switch b0 {
+		case 0xE0:
+			if b1 < 0xA0 || b1 > 0xBF {
+				return false
+			}
+		case 0xED:
+			if b1 < 0x80 || b1 > 0x9F {
+				return false
+			}
+		case 0xF0:
+			if b1 < 0x90 || b1 > 0xBF {
+				return false
+			}
+		case 0xF4:
+			if b1 < 0x80 || b1 > 0x8F {
+				return false
+			}
+		default:
+			if b1 < 0x80 || b1 > 0xBF {
+				return false
+			}
+		}
+	}
+	for i := 2; i < len(tail); i++ {
+		if tail[i] < 0x80 || tail[i] > 0xBF {
+			return false
+		}
+	}
+	return true
 }
 
 // WriteFile writes content to path atomically.
