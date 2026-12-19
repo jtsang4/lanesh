@@ -69,6 +69,16 @@ func TestTodosEndToEnd(t *testing.T) {
 	})
 	mustContain(t, "claim warning", out, "todo #1 saved (revision 2): note added", "was already in_progress (claimed by a")
 
+	// Consumer GET /projects returns the same non-zero todo_counts as Admin GET /projects.
+	var adminProjects, consumerProjects []ProjectSummary
+	h.api(http.MethodGet, "/api/v1/lanes/"+h.laneID+"/projects", nil, &adminProjects, http.StatusOK)
+	h.consumer(http.MethodGet, "/projects", h.access, nil, &consumerProjects, http.StatusOK)
+	if len(adminProjects) != 1 || len(consumerProjects) != 1 ||
+		consumerProjects[0].TodoCounts.Active != 1 || consumerProjects[0].TodoCounts.InProgress != 1 ||
+		consumerProjects[0].TodoCounts != adminProjects[0].TodoCounts {
+		t.Fatalf("consumer/admin project todo_counts mismatch: consumer=%+v admin=%+v", consumerProjects, adminProjects)
+	}
+
 	// Body full replace requires revision and rejects stale revision.
 	if _, errText := call(t, sA, "update_todo", map[string]any{"id": "1", "body": "replace without rev"}); !strings.Contains(errText, "needs the revision") {
 		t.Fatalf("expected revision requirement, got: %q", errText)

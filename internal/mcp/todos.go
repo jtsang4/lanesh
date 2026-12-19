@@ -70,6 +70,19 @@ func (t *Tools) showTodo(ctx context.Context, c caller, ref string, in GetTodoIn
 		}
 	}
 
+	actors := make([]string, 0, 3+len(notes))
+	actors = append(actors, td.CreatedBy, td.UpdatedBy, td.ClaimedBy)
+	if section == "meta" {
+		if len(notes) > 0 {
+			actors = append(actors, notes[len(notes)-1].Actor)
+		}
+	} else {
+		for _, n := range notes {
+			actors = append(actors, n.Actor)
+		}
+	}
+	names := t.actorNames(ctx, c.laneID, actors)
+
 	var out text
 	out.line("[lanesh] todo #%d %q (revision %d)", td.Number, td.Title, td.Revision)
 	if td.ProjectName != "" {
@@ -83,7 +96,7 @@ func (t *Tools) showTodo(ctx context.Context, c caller, ref string, in GetTodoIn
 		if td.StartedAt != nil {
 			since = " since " + td.StartedAt.UTC().Format("2006-01-02 15:04 UTC")
 		}
-		statusLine += fmt.Sprintf(" (claimed by %s%s)", t.backend.ActorName(ctx, c.laneID, td.ClaimedBy), since)
+		statusLine += fmt.Sprintf(" (claimed by %s%s)", resolveActor(names, td.ClaimedBy), since)
 	}
 	if td.CompletedAt != nil && (td.Status == store.TodoDone || td.Status == store.TodoCanceled) {
 		statusLine += " (" + td.CompletedAt.UTC().Format("2006-01-02 15:04 UTC") + ")"
@@ -96,8 +109,8 @@ func (t *Tools) showTodo(ctx context.Context, c caller, ref string, in GetTodoIn
 		out.line("Checklist: %d/%d done", td.ChecklistDone, td.ChecklistTotal)
 	}
 	out.line("Created: %s by %s; Updated: %s by %s",
-		td.CreatedAt.UTC().Format("2006-01-02 15:04 UTC"), t.backend.ActorName(ctx, c.laneID, td.CreatedBy),
-		td.UpdatedAt.UTC().Format("2006-01-02 15:04 UTC"), t.backend.ActorName(ctx, c.laneID, td.UpdatedBy))
+		td.CreatedAt.UTC().Format("2006-01-02 15:04 UTC"), resolveActor(names, td.CreatedBy),
+		td.UpdatedAt.UTC().Format("2006-01-02 15:04 UTC"), resolveActor(names, td.UpdatedBy))
 
 	numStr := fmt.Sprint(td.Number)
 	switch section {
@@ -113,7 +126,7 @@ func (t *Tools) showTodo(ctx context.Context, c caller, ref string, in GetTodoIn
 			last := notes[len(notes)-1]
 			out.line("Notes: %d; latest [%s · %s]: %s",
 				len(notes), last.CreatedAt.UTC().Format("2006-01-02 15:04 UTC"),
-				t.backend.ActorName(ctx, c.laneID, last.Actor),
+				resolveActor(names, last.Actor),
 				shorten(strings.Join(strings.Fields(last.Body), " "), 140))
 			out.line("Read notes with get_todo(id=%q, section=\"notes\").", numStr)
 		}
@@ -122,17 +135,17 @@ func (t *Tools) showTodo(ctx context.Context, c caller, ref string, in GetTodoIn
 		if bodyLimit <= 0 {
 			bodyLimit = fileReadBudget
 		}
-		t.writeTodoBody(&out, td.Body, numStr, in.Offset, bodyLimit)
+		writeTodoBody(&out, td.Body, numStr, in.Offset, bodyLimit)
 	case "notes":
-		t.writeTodoNotesRange(ctx, &out, c.laneID, numStr, notes, in.Offset, in.Limit)
+		writeTodoNotesRange(&out, numStr, notes, names, in.Offset, in.Limit)
 	default: // "all"
-		t.writeTodoAll(ctx, &out, c.laneID, numStr, td.Body, notes, in.Offset, in.Limit)
+		writeTodoAll(&out, numStr, td.Body, notes, names, in.Offset, in.Limit)
 	}
 	out.line("Update with update_todo(id=%q, ...): old_text/new_text or edits for body, body with revision %d to replace, note to append progress.", numStr, td.Revision)
 	return &out, nil
 }
 
-func (t *Tools) writeTodoBody(out *text, body, numStr string, offset, maxBytes int) {
+func writeTodoBody(out *text, body, numStr string, offset, maxBytes int) {
 	if strings.TrimSpace(body) == "" {
 		out.line("Body: empty.")
 		return
@@ -152,24 +165,19 @@ func (t *Tools) writeTodoBody(out *text, body, numStr string, offset, maxBytes i
 	}
 }
 
-func (t *Tools) formatTodoNotes(ctx context.Context, laneID string, notes []store.TodoNote) []string {
-	rendered := make([]string, len(notes))
-	for i, n := range notes {
-		rendered[i] = fmt.Sprintf("- [%d/%d · %s · %s] %s",
-			i+1, len(notes),
-			n.CreatedAt.UTC().Format("2006-01-02 15:04 UTC"),
-			t.backend.ActorName(ctx, laneID, n.Actor),
-			n.Body)
-	}
-	return rendered
+func formatTodoNote(idx, total int, n store.TodoNote, names map[string]string) string {
+	return fmt.Sprintf("- [%d/%d · %s · %s] %s",
+		idx+1, total,
+		n.CreatedAt.UTC().Format("2006-01-02 15:04 UTC"),
+		resolveActor(names, n.Actor),
+		n.Body)
 }
 
-func (t *Tools) writeTodoNotesRange(ctx context.Context, out *text, laneID, numStr string, notes []store.TodoNote, offset, limit int) {
+func writeTodoNotesRange(out *text, numStr string, notes []store.TodoNote, names map[string]string, offset, limit int) {
 	if len(notes) == 0 {
 		out.line("Notes: none.")
 		return
 	}
-	rendered := t.formatTodoNotes(ctx, laneID, notes)
 	start := offset
 	if start < 0 {
 		start = max(0, len(notes)+start)
@@ -183,21 +191,23 @@ func (t *Tools) writeTodoNotesRange(ctx context.Context, out *text, laneID, numS
 		maxCount = min(maxCount, limit)
 	}
 	budget := max(todoInlineBytes-out.b.Len()-250, 2048)
-	end := start
+	var selected []string
 	used := 0
 	usedTok := out.tokens() + 100
-	for end < start+maxCount {
-		cost := len(rendered[end]) + 1
-		tCost := estimateTokens(rendered[end])
+	for end := start; end < start+maxCount; end++ {
+		line := formatTodoNote(end, len(notes), notes[end], names)
+		cost := len(line) + 1
+		tCost := estimateTokens(line)
 		if end > start && (used+cost > budget || usedTok+tCost > resultBudget) {
 			break
 		}
+		selected = append(selected, line)
 		used += cost
 		usedTok += tCost
-		end++
 	}
+	end := start + len(selected)
 	out.line("Notes (%d-%d of %d):", start+1, end, len(notes))
-	for _, line := range rendered[start:end] {
+	for _, line := range selected {
 		out.raw(line)
 	}
 	if start > 0 {
@@ -208,52 +218,55 @@ func (t *Tools) writeTodoNotesRange(ctx context.Context, out *text, laneID, numS
 	}
 }
 
-func (t *Tools) writeTodoAll(ctx context.Context, out *text, laneID, numStr, body string, notes []store.TodoNote, offset, limit int) {
+func writeTodoAll(out *text, numStr, body string, notes []store.TodoNote, names map[string]string, offset, limit int) {
 	totalBudget := todoInlineBytes
 	if limit > 0 {
 		totalBudget = limit
 	}
 	avail := max(totalBudget-out.b.Len()-250, 2048)
 
-	rendered := t.formatTodoNotes(ctx, laneID, notes)
+	var latestLine string
 	notesReserve := 0
-	if len(rendered) > 0 {
-		latestLen := len(rendered[len(rendered)-1]) + 32
-		notesReserve = min(latestLen, max(avail/3, 1800))
+	if len(notes) > 0 {
+		latestLine = formatTodoNote(len(notes)-1, len(notes), notes[len(notes)-1], names)
+		notesReserve = min(len(latestLine)+32, max(avail/3, 1800))
 	}
 	bodyBudget := avail - notesReserve
 	if len(body) <= bodyBudget && offset == 0 {
-		t.writeTodoBody(out, body, numStr, 0, len(body))
+		writeTodoBody(out, body, numStr, 0, len(body))
 	} else {
-		t.writeTodoBody(out, body, numStr, offset, bodyBudget)
+		writeTodoBody(out, body, numStr, offset, bodyBudget)
 	}
 
-	if len(rendered) == 0 {
+	if len(notes) == 0 {
 		return
 	}
 	remBytes := max(totalBudget-out.b.Len()-220, 0)
-	start := len(rendered)
+	var revLines []string
 	usedBytes := 0
 	usedTok := out.tokens() + 100
-	for start > 0 {
-		line := rendered[start-1]
+	for i := len(notes) - 1; i >= 0; i-- {
+		line := latestLine
+		if i < len(notes)-1 {
+			line = formatTodoNote(i, len(notes), notes[i], names)
+		}
 		bCost := len(line) + 1
 		tCost := estimateTokens(line)
-		if start < len(rendered) && (usedBytes+bCost > remBytes || usedTok+tCost > resultBudget) {
+		if len(revLines) > 0 && (usedBytes+bCost > remBytes || usedTok+tCost > resultBudget) {
 			break
 		}
 		// Even the single newest note is truncated only if it would blow the inline ceiling on its own.
-		if start == len(rendered) && bCost > max(remBytes, 2400) {
+		if len(revLines) == 0 && bCost > max(remBytes, 2400) {
 			break
 		}
+		revLines = append(revLines, line)
 		usedBytes += bCost
 		usedTok += tCost
-		start--
 	}
+	start := len(notes) - len(revLines)
 	out.line("Notes (%d):", len(notes))
-	if start == len(rendered) {
-		last := rendered[len(rendered)-1]
-		clipped, _, _ := sliceText(last, 0, max(remBytes, 1200))
+	if len(revLines) == 0 {
+		clipped, _, _ := sliceText(latestLine, 0, max(remBytes, 1200))
 		out.raw(strings.TrimRight(clipped, "\r\n") + "…")
 		out.line("[lanesh] latest note truncated (%d notes total); read with get_todo(id=%q, section=\"notes\", offset=-1)", len(notes), numStr)
 		return
@@ -261,8 +274,8 @@ func (t *Tools) writeTodoAll(ctx context.Context, out *text, laneID, numStr, bod
 	if start > 0 {
 		out.line("[lanesh] … %d earlier notes omitted to fit budget; read with get_todo(id=%q, section=\"notes\", offset=0)", start, numStr)
 	}
-	for _, line := range rendered[start:] {
-		out.raw(line)
+	for i := len(revLines) - 1; i >= 0; i-- {
+		out.raw(revLines[i])
 	}
 }
 
@@ -310,11 +323,18 @@ func (t *Tools) listTodos(ctx context.Context, c caller, in GetTodoInput) (*text
 		out.line("[lanesh] no %s todos in %s. Create one with update_todo.", f.Status, scope)
 		return &out, nil
 	}
+	var actors []string
+	for _, td := range todos {
+		if td.Status == store.TodoInProgress && td.ClaimedBy != "" {
+			actors = append(actors, td.ClaimedBy)
+		}
+	}
+	names := t.actorNames(ctx, c.laneID, actors)
 	out.line("[lanesh] %s (%s) in %s:", plural(total, "todo", "todos"), f.Status, scope)
 	showSummary := len(todos) <= 20
 	shown := 0
 	for _, td := range todos {
-		line := t.formatTodoLine(ctx, c.laneID, td, showProject)
+		line := formatTodoLine(td, names, showProject)
 		if showSummary {
 			if sum := td.Summary(); sum != "" {
 				line += " — " + shorten(sum, 80)
@@ -333,12 +353,12 @@ func (t *Tools) listTodos(ctx context.Context, c caller, in GetTodoInput) (*text
 	return &out, nil
 }
 
-func (t *Tools) formatTodoLine(ctx context.Context, laneID string, td store.Todo, showProject bool) string {
+func formatTodoLine(td store.Todo, names map[string]string, showProject bool) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "- #%d [%s", td.Number, td.Status)
 	if td.Status == store.TodoInProgress && td.ClaimedBy != "" {
 		b.WriteString(" · ")
-		b.WriteString(t.backend.ActorName(ctx, laneID, td.ClaimedBy))
+		b.WriteString(resolveActor(names, td.ClaimedBy))
 	}
 	b.WriteByte(']')
 	if td.Priority != "" && td.Priority != store.PriorityNormal {
@@ -560,7 +580,7 @@ func (t *Tools) updateTodo(ctx context.Context, c caller, in UpdateTodoInput) (*
 }
 
 func (t *Tools) writeClaimWarning(ctx context.Context, out *text, laneID string, num int, claimer, since string) {
-	who := t.backend.ActorName(ctx, laneID, claimer)
+	who := t.actorName(ctx, laneID, claimer)
 	if since != "" {
 		out.line("Note: todo #%d was already in_progress (claimed by %s since %s). Check its notes with get_todo(id=%q) to avoid duplicating work.", num, who, since, fmt.Sprint(num))
 	} else {

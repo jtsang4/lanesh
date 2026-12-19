@@ -189,18 +189,6 @@ func isTimeout(err error) bool {
 	return errors.As(err, &pe) && pe.Code == protocol.CodeTimeout
 }
 
-// actorName names "admin" or an access key for "updated by".
-func (s *Server) actorName(ctx context.Context, laneID, actor string) string {
-	if actor == "admin" || actor == "" {
-		return "admin"
-	}
-	names, _ := s.store.KeyNames(ctx, laneID, []string{actor})
-	if n := names[actor]; n != "" {
-		return n
-	}
-	return actor
-}
-
 // --- MCP backend ---
 
 func (b backend) ListProjects(ctx context.Context, laneID string) ([]store.Project, error) {
@@ -228,8 +216,8 @@ func (b backend) MachineNames(ctx context.Context, laneID string, ids []string) 
 	return names
 }
 
-func (b backend) ActorName(ctx context.Context, laneID, actor string) string {
-	return b.s.actorName(ctx, laneID, actor)
+func (b backend) ActorNames(ctx context.Context, laneID string, actors []string) map[string]string {
+	return b.s.actorNamesMap(ctx, laneID, actors)
 }
 
 // --- admin API ---
@@ -264,35 +252,37 @@ type projectBody struct {
 	BaseRevision int `json:"base_revision"`
 }
 
-func (s *Server) apiListProjects(w http.ResponseWriter, r *http.Request) {
-	l, ok := s.lane(w, r)
-	if !ok {
-		return
-	}
-	ps, err := s.store.ListProjects(r.Context(), l.ID)
+func (s *Server) projectSummaries(ctx context.Context, laneID string) ([]ProjectSummary, error) {
+	ps, err := s.store.ListProjects(ctx, laneID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "%v", err)
-		return
+		return nil, err
 	}
-	views, _ := s.machineViews(r.Context(), l.ID)
+	views, _ := s.machineViews(ctx, laneID)
 	byID := make(map[string]MachineView, len(views))
 	for _, v := range views {
 		byID[v.ID] = v
 	}
 	var removed []string
-	for _, p := range ps {
+	actors := make([]string, len(ps))
+	for i, p := range ps {
+		actors[i] = p.UpdatedBy
 		for _, loc := range p.Locations {
 			if _, ok := byID[loc.MachineID]; !ok {
 				removed = append(removed, loc.MachineID)
 			}
 		}
 	}
-	removedNames, _ := s.store.MachineNames(r.Context(), l.ID, unique(removed))
-	todoCounts, _, _ := s.store.ActiveTodoCounts(r.Context(), l.ID)
+	removedNames, _ := s.store.MachineNames(ctx, laneID, unique(removed))
+	actorNames := s.actorNamesMap(ctx, laneID, actors)
+	todoCounts, _, _ := s.store.ActiveTodoCounts(ctx, laneID)
 	out := make([]ProjectSummary, 0, len(ps))
 	for _, p := range ps {
-		sum := ProjectSummary{ID: p.ID, Name: p.Name, Summary: p.Summary(), TodoCounts: todoCounts[p.ID], Revision: p.Revision, UpdatedAt: p.UpdatedAt.UTC(),
-			UpdatedBy: s.actorName(r.Context(), l.ID, p.UpdatedBy), Locations: make([]mcp.LocationView, 0, len(p.Locations))}
+		sum := ProjectSummary{
+			ID: p.ID, Name: p.Name, Summary: p.Summary(), TodoCounts: todoCounts[p.ID],
+			Revision: p.Revision, UpdatedAt: p.UpdatedAt.UTC(),
+			UpdatedBy: resolveActorName(actorNames, p.UpdatedBy),
+			Locations: make([]mcp.LocationView, 0, len(p.Locations)),
+		}
 		for _, loc := range p.Locations {
 			lv := mcp.LocationView{MachineID: loc.MachineID, Path: loc.Path}
 			if v, ok := byID[loc.MachineID]; ok {
@@ -304,17 +294,31 @@ func (s *Server) apiListProjects(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, sum)
 	}
+	return out, nil
+}
+
+func (s *Server) apiListProjects(w http.ResponseWriter, r *http.Request) {
+	l, ok := s.lane(w, r)
+	if !ok {
+		return
+	}
+	out, err := s.projectSummaries(r.Context(), l.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) projectView(ctx context.Context, p store.Project) ProjectView {
 	p.CreatedAt, p.UpdatedAt = p.CreatedAt.UTC(), p.UpdatedAt.UTC()
 	todoCounts, _, _ := s.store.ActiveTodoCounts(ctx, p.LaneID)
+	names := s.actorNamesMap(ctx, p.LaneID, []string{p.UpdatedBy})
 	return ProjectView{
 		Project:       p,
 		Locations:     s.inspectLocations(ctx, p.LaneID, p.Locations),
 		TodoCounts:    todoCounts[p.ID],
-		UpdatedByName: s.actorName(ctx, p.LaneID, p.UpdatedBy),
+		UpdatedByName: resolveActorName(names, p.UpdatedBy),
 	}
 }
 
@@ -483,10 +487,15 @@ func (s *Server) apiProjectRevisions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "%v", err)
 		return
 	}
+	actors := make([]string, len(revs))
+	for i, rev := range revs {
+		actors[i] = rev.UpdatedBy
+	}
+	names := s.actorNamesMap(r.Context(), l.ID, actors)
 	out := make([]ProjectRevisionView, len(revs))
 	for i, rev := range revs {
 		rev.UpdatedAt = rev.UpdatedAt.UTC()
-		out[i] = ProjectRevisionView{ProjectRevision: rev, UpdatedByName: s.actorName(r.Context(), l.ID, rev.UpdatedBy)}
+		out[i] = ProjectRevisionView{ProjectRevision: rev, UpdatedByName: resolveActorName(names, rev.UpdatedBy)}
 	}
 	writeJSON(w, http.StatusOK, out)
 }

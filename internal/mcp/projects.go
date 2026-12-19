@@ -35,8 +35,35 @@ type Projects interface {
 	InspectLocations(ctx context.Context, laneID string, locs []store.Location) []LocationView
 	// MachineNames names machines of the lane, including ones that left it.
 	MachineNames(ctx context.Context, laneID string, ids []string) map[string]string
-	// ActorName names "admin" or an access key, for "updated by".
-	ActorName(ctx context.Context, laneID, actor string) string
+	// ActorNames maps access key IDs to their display names in one lookup.
+	ActorNames(ctx context.Context, laneID string, actors []string) map[string]string
+}
+
+func resolveActor(names map[string]string, actor string) string {
+	if actor == "" || actor == "admin" {
+		return "admin"
+	}
+	if n := names[actor]; n != "" {
+		return n
+	}
+	return actor
+}
+
+func (t *Tools) actorNames(ctx context.Context, laneID string, actors []string) map[string]string {
+	var need []string
+	for _, a := range actors {
+		if a != "" && a != "admin" {
+			need = append(need, a)
+		}
+	}
+	if len(need) == 0 {
+		return nil
+	}
+	return t.backend.ActorNames(ctx, laneID, need)
+}
+
+func (t *Tools) actorName(ctx context.Context, laneID, actor string) string {
+	return resolveActor(t.actorNames(ctx, laneID, []string{actor}), actor)
 }
 
 // --- get_project ---
@@ -58,25 +85,42 @@ func (t *Tools) getProject(ctx context.Context, c caller, in GetProjectInput) (*
 	if err != nil {
 		return nil, err
 	}
+	var (
+		todos []store.Todo
+		total int
+	)
+	actors := []string{p.UpdatedBy}
+	if in.Offset <= 0 {
+		const projectTodoPreview = 10
+		if list, n, err := t.backend.ListTodos(ctx, store.TodoFilter{
+			LaneID:    c.laneID,
+			ProjectID: p.ID,
+			Status:    store.TodoFilterActive,
+			Limit:     projectTodoPreview,
+		}); err == nil && n > 0 {
+			todos, total = list, n
+			for _, td := range todos {
+				if td.Status == store.TodoInProgress && td.ClaimedBy != "" {
+					actors = append(actors, td.ClaimedBy)
+				}
+			}
+		}
+	}
+	names := t.actorNames(ctx, c.laneID, actors)
+
 	var out text
 	out.line("[lanesh] project %q (revision %d, updated %s by %s)", p.Name, p.Revision,
-		p.UpdatedAt.UTC().Format("2006-01-02 15:04 UTC"), t.backend.ActorName(ctx, c.laneID, p.UpdatedBy))
+		p.UpdatedAt.UTC().Format("2006-01-02 15:04 UTC"), resolveActor(names, p.UpdatedBy))
 
 	// Pre-render the active todos preview on the first page so the context slice
 	// budget accounts for it and default get_project stays under ~10 KB inline.
 	var todoSection text
 	if in.Offset <= 0 {
 		writeLocations(&out, t.backend.InspectLocations(ctx, c.laneID, p.Locations))
-		const projectTodoPreview = 10
-		if todos, total, err := t.backend.ListTodos(ctx, store.TodoFilter{
-			LaneID:    c.laneID,
-			ProjectID: p.ID,
-			Status:    store.TodoFilterActive,
-			Limit:     projectTodoPreview,
-		}); err == nil && total > 0 {
+		if total > 0 {
 			todoSection.line("Active todos (%d):", total)
 			for _, td := range todos {
-				todoSection.raw(t.formatTodoLine(ctx, c.laneID, td, false))
+				todoSection.raw(formatTodoLine(td, names, false))
 			}
 			if total > len(todos) {
 				todoSection.line("… and %d more (call get_todo(project=%q)).", total-len(todos), p.Name)

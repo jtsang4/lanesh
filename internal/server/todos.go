@@ -104,6 +104,19 @@ func normalizeTodoTimes(td store.Todo) store.Todo {
 	return td
 }
 
+func buildTodoView(td store.Todo, names map[string]string) TodoView {
+	td = normalizeTodoTimes(td)
+	v := TodoView{
+		Todo:          td,
+		CreatedByName: resolveActorName(names, td.CreatedBy),
+		UpdatedByName: resolveActorName(names, td.UpdatedBy),
+	}
+	if td.ClaimedBy != "" {
+		v.ClaimedByName = resolveActorName(names, td.ClaimedBy)
+	}
+	return v
+}
+
 func (s *Server) todoViews(ctx context.Context, laneID string, list []store.Todo) []TodoView {
 	actors := make([]string, 0, len(list)*3)
 	for _, td := range list {
@@ -112,16 +125,7 @@ func (s *Server) todoViews(ctx context.Context, laneID string, list []store.Todo
 	names := s.actorNamesMap(ctx, laneID, actors)
 	out := make([]TodoView, len(list))
 	for i, td := range list {
-		td = normalizeTodoTimes(td)
-		v := TodoView{
-			Todo:          td,
-			CreatedByName: resolveActorName(names, td.CreatedBy),
-			UpdatedByName: resolveActorName(names, td.UpdatedBy),
-		}
-		if td.ClaimedBy != "" {
-			v.ClaimedByName = resolveActorName(names, td.ClaimedBy)
-		}
-		out[i] = v
+		out[i] = buildTodoView(td, names)
 	}
 	return out
 }
@@ -137,15 +141,7 @@ func (s *Server) todoDetailView(ctx context.Context, td store.Todo) (TodoDetailV
 		actors = append(actors, n.Actor)
 	}
 	names := s.actorNamesMap(ctx, td.LaneID, actors)
-	td = normalizeTodoTimes(td)
-	v := TodoView{
-		Todo:          td,
-		CreatedByName: resolveActorName(names, td.CreatedBy),
-		UpdatedByName: resolveActorName(names, td.UpdatedBy),
-	}
-	if td.ClaimedBy != "" {
-		v.ClaimedByName = resolveActorName(names, td.ClaimedBy)
-	}
+	v := buildTodoView(td, names)
 	nv := make([]TodoNoteView, len(notes))
 	for i, n := range notes {
 		n.CreatedAt = n.CreatedAt.UTC()
@@ -259,12 +255,8 @@ type todoBody struct {
 	BaseRevision int       `json:"base_revision"`
 }
 
-func (s *Server) apiListTodos(w http.ResponseWriter, r *http.Request) {
-	l, ok := s.lane(w, r)
-	if !ok {
-		return
-	}
-	f, err := s.parseTodoFilter(r.Context(), l.ID, r)
+func (s *Server) serveListTodos(w http.ResponseWriter, r *http.Request, laneID string) {
+	f, err := s.parseTodoFilter(r.Context(), laneID, r)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "project not found")
@@ -278,8 +270,29 @@ func (s *Server) apiListTodos(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "%v", err)
 		return
 	}
-	w.Header().Set("X-Total-Count", strconv.Itoa(total))
-	writeJSON(w, http.StatusOK, s.todoViews(r.Context(), l.ID, todos))
+	w.Header().Set(HeaderTotalCount, strconv.Itoa(total))
+	writeJSON(w, http.StatusOK, s.todoViews(r.Context(), laneID, todos))
+}
+
+func (s *Server) serveGetTodo(w http.ResponseWriter, r *http.Request, laneID string) {
+	td, err := s.store.GetTodo(r.Context(), laneID, r.PathValue("todo"))
+	if !s.todoErr(w, err) {
+		return
+	}
+	detail, err := s.todoDetailView(r.Context(), td)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "%v", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, detail)
+}
+
+func (s *Server) apiListTodos(w http.ResponseWriter, r *http.Request) {
+	l, ok := s.lane(w, r)
+	if !ok {
+		return
+	}
+	s.serveListTodos(w, r, l.ID)
 }
 
 func (s *Server) apiCreateTodo(w http.ResponseWriter, r *http.Request) {
@@ -345,16 +358,7 @@ func (s *Server) apiGetTodo(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	td, err := s.store.GetTodo(r.Context(), l.ID, r.PathValue("todo"))
-	if !s.todoErr(w, err) {
-		return
-	}
-	detail, err := s.todoDetailView(r.Context(), td)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "%v", err)
-		return
-	}
-	writeJSON(w, http.StatusOK, detail)
+	s.serveGetTodo(w, r, l.ID)
 }
 
 func (s *Server) apiUpdateTodo(w http.ResponseWriter, r *http.Request) {
@@ -591,37 +595,11 @@ func todoChanges(old store.Todo, oldTags []string, next store.Todo) []string {
 // --- Consumer API ---
 
 func (s *Server) cListTodos(w http.ResponseWriter, r *http.Request) {
-	c := consumerFrom(r)
-	f, err := s.parseTodoFilter(r.Context(), c.laneID, r)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "project not found")
-			return
-		}
-		writeError(w, http.StatusBadRequest, "%v", err)
-		return
-	}
-	todos, total, err := s.store.ListTodos(r.Context(), f)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "%v", err)
-		return
-	}
-	w.Header().Set("X-Total-Count", strconv.Itoa(total))
-	writeJSON(w, http.StatusOK, s.todoViews(r.Context(), c.laneID, todos))
+	s.serveListTodos(w, r, consumerFrom(r).laneID)
 }
 
 func (s *Server) cGetTodo(w http.ResponseWriter, r *http.Request) {
-	c := consumerFrom(r)
-	td, err := s.store.GetTodo(r.Context(), c.laneID, r.PathValue("todo"))
-	if !s.todoErr(w, err) {
-		return
-	}
-	detail, err := s.todoDetailView(r.Context(), td)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "%v", err)
-		return
-	}
-	writeJSON(w, http.StatusOK, detail)
+	s.serveGetTodo(w, r, consumerFrom(r).laneID)
 }
 
 func (s *Server) cUpdateTodo(w http.ResponseWriter, r *http.Request) {

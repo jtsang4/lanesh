@@ -95,6 +95,8 @@ func decodeConsumer(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
+const olderDaemonMsg = "this machine runs an older Lanesh that does not support this yet; it updates itself automatically, so try again in a minute"
+
 func writeCallError(w http.ResponseWriter, err error) {
 	if errors.Is(err, ErrOffline) {
 		writeError(w, http.StatusServiceUnavailable, "machine is offline")
@@ -122,7 +124,7 @@ func writeCallError(w http.ResponseWriter, err error) {
 			status = http.StatusInternalServerError
 		}
 		if pe.Code == protocol.CodeUnsupported && strings.HasPrefix(pe.Message, "unknown method") {
-			writeError(w, status, "this machine runs an older Lanesh that does not support this yet; it updates itself automatically, so try again in a minute")
+			writeError(w, status, olderDaemonMsg)
 			return
 		}
 		writeError(w, status, "%s", pe.Message)
@@ -274,7 +276,7 @@ func (s *Server) cSkillGrep(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if protocol.UsesMultiGlob(p.Glob) && !slices.Contains(m.Features, protocol.FeatureGrepGlobs) {
-		writeError(w, http.StatusNotImplemented, "this machine runs an older Lanesh that does not support this yet; it updates itself automatically, so try again in a minute")
+		writeError(w, http.StatusNotImplemented, olderDaemonMsg)
 		return
 	}
 	var res protocol.SkillGrepResult
@@ -344,11 +346,11 @@ func (s *Server) cJobRead(w http.ResponseWriter, r *http.Request) {
 	}
 	usesV2 := p.Stream == "both" || p.StderrOffset != 0 || p.WaitUntil != "" || p.IdleMS != 0 || p.Match != ""
 	if usesV2 && !slices.Contains(m.Features, protocol.FeatureJobReadWait) {
-		writeError(w, http.StatusNotImplemented, "this machine runs an older Lanesh that does not support this yet; it updates itself automatically, so try again in a minute")
+		writeError(w, http.StatusNotImplemented, olderDaemonMsg)
 		return
 	}
 	if (p.Offset < 0 || p.StderrOffset < 0) && !slices.Contains(m.Features, protocol.FeatureJobReadTail) {
-		writeError(w, http.StatusNotImplemented, "this machine runs an older Lanesh that does not support this yet; it updates itself automatically, so try again in a minute")
+		writeError(w, http.StatusNotImplemented, olderDaemonMsg)
 		return
 	}
 	p.JobID = r.PathValue("job")
@@ -412,7 +414,7 @@ func (s *Server) cFileRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if (p.StartLine != 0 || p.EndLine != 0) && !slices.Contains(m.Features, protocol.FeatureFileLines) {
-		writeError(w, http.StatusNotImplemented, "this machine runs an older Lanesh that does not support this yet; it updates itself automatically, so try again in a minute")
+		writeError(w, http.StatusNotImplemented, olderDaemonMsg)
 		return
 	}
 	var res protocol.FileReadResult
@@ -496,7 +498,7 @@ func (s *Server) cFileGrep(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if protocol.UsesMultiGlob(p.Glob) && !slices.Contains(m.Features, protocol.FeatureGrepGlobs) {
-		writeError(w, http.StatusNotImplemented, "this machine runs an older Lanesh that does not support this yet; it updates itself automatically, so try again in a minute")
+		writeError(w, http.StatusNotImplemented, olderDaemonMsg)
 		return
 	}
 	var res protocol.FileGrepResult
@@ -542,42 +544,10 @@ func (s *Server) cTransfer(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) cListProjects(w http.ResponseWriter, r *http.Request) {
 	c := consumerFrom(r)
-	ps, err := s.store.ListProjects(r.Context(), c.laneID)
+	out, err := s.projectSummaries(r.Context(), c.laneID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "%v", err)
 		return
-	}
-	views, _ := s.machineViews(r.Context(), c.laneID)
-	byID := make(map[string]MachineView, len(views))
-	for _, v := range views {
-		byID[v.ID] = v
-	}
-	var removed []string
-	for _, p := range ps {
-		for _, loc := range p.Locations {
-			if _, ok := byID[loc.MachineID]; !ok {
-				removed = append(removed, loc.MachineID)
-			}
-		}
-	}
-	removedNames, _ := s.store.MachineNames(r.Context(), c.laneID, unique(removed))
-	out := make([]ProjectSummary, 0, len(ps))
-	for _, p := range ps {
-		sum := ProjectSummary{
-			ID: p.ID, Name: p.Name, Summary: p.Summary(), Revision: p.Revision,
-			UpdatedAt: p.UpdatedAt.UTC(), UpdatedBy: s.actorName(r.Context(), c.laneID, p.UpdatedBy),
-			Locations: make([]mcp.LocationView, 0, len(p.Locations)),
-		}
-		for _, loc := range p.Locations {
-			lv := mcp.LocationView{MachineID: loc.MachineID, Path: loc.Path}
-			if v, ok := byID[loc.MachineID]; ok {
-				lv.MachineName, lv.Online = v.Name, v.Online
-			} else {
-				lv.MachineName, lv.Removed = cmp.Or(removedNames[loc.MachineID], loc.MachineID), true
-			}
-			sum.Locations = append(sum.Locations, lv)
-		}
-		out = append(out, sum)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
