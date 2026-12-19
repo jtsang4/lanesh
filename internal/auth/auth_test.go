@@ -34,8 +34,19 @@ func TestBriefingTokens(t *testing.T) {
 	if b.Token("ln_1", "m_1", "build-box", "h1") != tok {
 		t.Fatal("tokens must be stable for the same state")
 	}
-	if !b.Valid("ln_1", "m_1", "h1", tok) || !b.Valid("ln_1", "m_1", "h1", "renamed:"+tok[len("build-box:"):]) {
-		t.Fatal("token must validate, whatever the name part says")
+	bare := tok[len("build-box:"):]
+	if !b.Valid("ln_1", "m_1", "h1", tok) ||
+		!b.Valid("ln_1", "m_1", "h1", "renamed:"+bare) ||
+		!b.Valid("ln_1", "m_1", "h1", bare) {
+		t.Fatal("token must validate with machine prefix, renamed prefix, or bare code")
+	}
+	if got := BriefingMachine(tok); got != "build-box" {
+		t.Fatalf("BriefingMachine(%q) = %q, want build-box", tok, got)
+	}
+	for _, bad := range []string{"", bare, "build-box:", ":abcdefgh"} {
+		if got := BriefingMachine(bad); got != "" {
+			t.Fatalf("BriefingMachine(%q) = %q, want empty", bad, got)
+		}
 	}
 	for name, c := range map[string]struct{ lane, machine, hash, tok string }{
 		"skills changed": {"ln_1", "m_1", "h2", tok},

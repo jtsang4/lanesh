@@ -284,7 +284,7 @@ func mustContain(t *testing.T, what, text string, want ...string) {
 }
 
 var (
-	describedToken = regexp.MustCompile(`Briefing token: ([a-z]+:[a-z2-7]{8})`)
+	describedToken = regexp.MustCompile(`Briefing: ([a-z]+:[a-z2-7]{8})`)
 	offeredToken   = regexp.MustCompile(`with briefing "([a-z]+:[a-z2-7]{8})"`)
 )
 
@@ -328,8 +328,9 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatalf("instructions (%d chars):\n%s", len(instr), instr)
 	}
 
-	// Without a briefing token nothing runs; the reply is the briefing itself.
-	_, errText := call(t, s, "exec", map[string]any{"machine": "alpha", "briefing": "", "command": "echo hi"})
+	// Omitting briefing completely (not just passing "") returns the briefing
+	// in one round trip instead of failing JSON Schema validation.
+	_, errText := call(t, s, "exec", map[string]any{"machine": "alpha", "command": "echo hi"})
 	mustContain(t, "exec without briefing", errText, `[lanesh] nothing was run on "alpha"`, "- deploy: The deploy skill")
 	offered := match(t, offeredToken, errText)
 
@@ -342,21 +343,24 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatal("briefing tokens must be stable while the machine is unchanged")
 	}
 	mustContain(t, "describe alpha", da, "Skills (2) in ", "- deploy: The deploy skill", "- review: The review skill")
-	briefB := match(t, describedToken, mustCall(t, s, "describe_machine", map[string]any{"machine": "beta"}))
+
+	// Omitting machine infers it from briefing; bare 8-char code is also accepted.
+	mustContain(t, "exec inferred machine", mustCall(t, s, "exec", map[string]any{
+		"briefing": briefA, "command": shellCmd("echo inferred", "Write-Output inferred"),
+	}), "inferred")
+	bareCode := strings.SplitN(briefA, ":", 2)[1]
+	mustContain(t, "exec bare briefing code", mustCall(t, s, "exec", map[string]any{
+		"machine": "alpha", "briefing": bareCode, "command": shellCmd("echo bare", "Write-Output bare"),
+	}), "bare")
 
 	// A briefing for one machine does not unlock another.
 	if _, errText := call(t, s, "exec", map[string]any{"machine": "beta", "briefing": briefA, "command": "echo hi"}); !strings.Contains(errText, "unknown") {
 		t.Fatalf("briefing of alpha used for beta: %q", errText)
 	}
 
-	// A transfer with two missing tokens returns both briefings at once.
-	_, errText = call(t, s, "transfer", map[string]any{
-		"from_machine": "alpha", "from_briefing": "", "from_path": "x", "to_machine": "beta", "to_briefing": "", "to_path": "y",
-	})
-	mustContain(t, "transfer briefings", errText, `nothing was run on "alpha"`, `nothing was run on "beta"`, `to_briefing "beta:`)
-	if strings.Count(errText, mcp.EndMarker) != 1 {
-		t.Fatalf("joined briefings must end once:\n%s", errText)
-	}
+	// grep with skill still enforces briefing, returning it in one round trip when omitted.
+	_, errText = call(t, s, "grep", map[string]any{"machine": "alpha", "skill": "deploy", "pattern": "payload"})
+	mustContain(t, "grep skill without briefing", errText, `nothing was run on "alpha"`, offered)
 
 	// Finding skills by keyword, across machines and on one machine.
 	found := mustCall(t, s, "find_skills", map[string]any{"query": "deploy"})
@@ -407,12 +411,12 @@ func TestEndToEnd(t *testing.T) {
 
 	// job_list defaults to running jobs only and collapses multiline commands to one line.
 	jobs := mustCall(t, s, "job_list", map[string]any{"machine": "alpha"})
-	mustContain(t, "job_list running", jobs, "1 running job", "- "+bgID+": still running", "finished job omitted")
+	mustContain(t, "job_list running", jobs, "1 running job", "- "+bgID+": still running", "3 finished jobs omitted")
 	if strings.Contains(jobs, "\necho errline") {
 		t.Fatalf("job_list did not collapse multiline command:\n%s", jobs)
 	}
 	allJobs := mustCall(t, s, "job_list", map[string]any{"machine": "alpha", "include_finished": true})
-	mustContain(t, "job_list finished", allJobs, "2 jobs", "- "+bgID+": still running")
+	mustContain(t, "job_list finished", allJobs, "4 jobs", "- "+bgID+": still running")
 
 	mustContain(t, "job_kill", mustCall(t, s, "job_kill", map[string]any{"machine": "alpha", "job_id": bgID}), "killed")
 	read := mustCall(t, s, "job_read", map[string]any{"machine": "alpha", "job_id": bgID})
@@ -420,25 +424,25 @@ func TestEndToEnd(t *testing.T) {
 	readOut := mustCall(t, s, "job_read", map[string]any{"machine": "alpha", "job_id": bgID, "stream": "stdout"})
 	mustContain(t, "job_read explicit stdout", readOut, "started", "end of stdout; the job has finished")
 
-	// Files, editing (create + surgical edits + overwrite), directory listing, grep, image reading, and transfers.
-	mustContain(t, "edit_file create", mustCall(t, s, "edit_file", map[string]any{"machine": "alpha", "briefing": briefA, "path": "out/report.txt", "content": "hello from alpha\nline two\nline three\n"}), "wrote 37 B")
-	rf := mustCall(t, s, "read_file", map[string]any{"machine": "alpha", "briefing": briefA, "path": "~/out/report.txt"})
+	// Files, editing (create + surgical edits + overwrite), directory listing, grep, image reading, and transfers work directly without a briefing token.
+	mustContain(t, "edit_file create", mustCall(t, s, "edit_file", map[string]any{"machine": "alpha", "path": "out/report.txt", "content": "hello from alpha\nline two\nline three\n"}), "wrote 37 B")
+	rf := mustCall(t, s, "read_file", map[string]any{"machine": "alpha", "path": "~/out/report.txt"})
 	mustContain(t, "read_file", rf, "(37 B)\nhello from alpha\nline two\nline three\n[lanesh] end ")
-	rfLines := mustCall(t, s, "read_file", map[string]any{"machine": "alpha", "briefing": briefA, "path": "~/out/report.txt", "start_line": 2, "end_line": 3})
+	rfLines := mustCall(t, s, "read_file", map[string]any{"machine": "alpha", "path": "~/out/report.txt", "start_line": 2, "end_line": 3})
 	mustContain(t, "read_file lines", rfLines, "lines 2-3 of 3", "2: line two", "3: line three")
 	ed := mustCall(t, s, "edit_file", map[string]any{
-		"machine": "alpha", "briefing": briefA, "path": "out/report.txt",
+		"machine": "alpha", "path": "out/report.txt",
 		"edits": []map[string]string{
 			{"old_text": "line two", "new_text": "line TWO"},
 			{"old_text": "line three", "new_text": "line THREE"},
 		},
 	})
 	mustContain(t, "edit_file", ed, "2 edits applied", "[lanesh] begin diff", "-line two", "+line TWO", "+line THREE")
-	ld := mustCall(t, s, "list_dir", map[string]any{"machine": "alpha", "briefing": briefA, "path": "out"})
+	ld := mustCall(t, s, "list_dir", map[string]any{"machine": "alpha", "path": "out"})
 	mustContain(t, "list_dir", ld, "report.txt")
-	gf := mustCall(t, s, "grep", map[string]any{"machine": "alpha", "briefing": briefA, "path": "out", "pattern": "THREE", "glob": "*.txt"})
+	gf := mustCall(t, s, "grep", map[string]any{"machine": "alpha", "path": "out", "pattern": "THREE", "glob": "*.txt"})
 	mustContain(t, "grep files", gf, "1 match in 1 of 1 file", "report.txt:3: line THREE")
-	if _, errText := call(t, s, "grep", map[string]any{"machine": "alpha", "briefing": briefA, "pattern": "THREE"}); !strings.Contains(errText, "give path or skill") {
+	if _, errText := call(t, s, "grep", map[string]any{"machine": "alpha", "pattern": "THREE"}); !strings.Contains(errText, "give path or skill") {
 		t.Fatalf("grep without path/skill must fail: %q", errText)
 	}
 
@@ -455,7 +459,7 @@ func TestEndToEnd(t *testing.T) {
 	}
 	imgRes, err := s.CallTool(context.Background(), &sdkmcp.CallToolParams{
 		Name:      "read_file",
-		Arguments: map[string]any{"machine": "alpha", "briefing": briefA, "path": "out/preview.png"},
+		Arguments: map[string]any{"machine": "alpha", "path": "out/preview.png"},
 	})
 	if err != nil || imgRes.IsError {
 		t.Fatalf("read_file image failed: %v %+v", err, imgRes)
@@ -475,13 +479,13 @@ func TestEndToEnd(t *testing.T) {
 	_ = os.Remove(imgPath)
 
 	// Reset report.txt to 16 B before transfer assertions below.
-	mustContain(t, "edit_file overwrite", mustCall(t, s, "edit_file", map[string]any{"machine": "alpha", "briefing": briefA, "path": "out/report.txt", "content": "hello from alpha", "overwrite": true}), "wrote 16 B")
-	if _, errText := call(t, s, "edit_file", map[string]any{"machine": "alpha", "briefing": briefA, "path": "out/report.txt", "content": "x"}); !strings.Contains(errText, "exists") {
+	mustContain(t, "edit_file overwrite", mustCall(t, s, "edit_file", map[string]any{"machine": "alpha", "path": "out/report.txt", "content": "hello from alpha", "overwrite": true}), "wrote 16 B")
+	if _, errText := call(t, s, "edit_file", map[string]any{"machine": "alpha", "path": "out/report.txt", "content": "x"}); !strings.Contains(errText, "exists") {
 		t.Fatalf("overwrite protection: %q", errText)
 	}
 	tr := mustCall(t, s, "transfer", map[string]any{
-		"from_machine": "alpha", "from_briefing": briefA, "from_path": "out",
-		"to_machine": "beta", "to_briefing": briefB, "to_path": "inbox/from-alpha",
+		"from_machine": "alpha", "from_path": "out",
+		"to_machine": "beta", "to_path": "inbox/from-alpha",
 	})
 	mustContain(t, "transfer", tr, "copied 1 file (16 B)", "(sha256 ")
 	got, err := os.ReadFile(filepath.Join(b.home, "inbox", "from-alpha", "report.txt"))
@@ -489,8 +493,8 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatalf("transferred file = %q, %v", got, err)
 	}
 	if _, errText := call(t, s, "transfer", map[string]any{
-		"from_machine": "alpha", "from_briefing": briefA, "from_path": "out",
-		"to_machine": "beta", "to_briefing": briefB, "to_path": "inbox/from-alpha",
+		"from_machine": "alpha", "from_path": "out",
+		"to_machine": "beta", "to_path": "inbox/from-alpha",
 	}); !strings.Contains(errText, "exists") {
 		t.Fatalf("transfer overwrite protection: %q", errText)
 	}
@@ -512,8 +516,8 @@ func TestEndToEnd(t *testing.T) {
 		}
 	}
 	tr = mustCall(t, s, "transfer", map[string]any{
-		"from_machine": "alpha", "from_briefing": briefA, "from_path": "big",
-		"to_machine": "beta", "to_briefing": briefB, "to_path": "inbox/big",
+		"from_machine": "alpha", "from_path": "big",
+		"to_machine": "beta", "to_path": "inbox/big",
 	})
 	mustContain(t, "large transfer", tr, "copied 2 files")
 	for name, want := range map[string][]byte{"random.bin": big, "log.txt": text} {
@@ -567,7 +571,7 @@ func TestEndToEnd(t *testing.T) {
 	unchangedRead := mustCall(t, s, "read_skill", map[string]any{"machine": "alpha", "briefing": briefA, "skill": "review"})
 	mustContain(t, "unchanged skill proceeds", unchangedRead, "briefing updated", "# review")
 
-	// Transfer skips briefing verification for the caller's own machine (you).
+	// Self-identifying client marks its own machine as (you) in list_machines.
 	selfClient := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "test-self", Version: "1"}, nil)
 	selfSess, err := selfClient.Connect(h.ctx, &sdkmcp.StreamableClientTransport{
 		Endpoint: h.http.URL + "/lanes/" + h.laneID + "/mcp",
@@ -580,9 +584,10 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = selfSess.Close() })
+	mustContain(t, "self list_machines", mustCall(t, selfSess, "list_machines", nil), "- alpha (you):")
 	selfTr := mustCall(t, selfSess, "transfer", map[string]any{
 		"from_machine": "alpha", "from_path": "out/report.txt",
-		"to_machine": "beta", "to_briefing": briefB, "to_path": "inbox/from-self.txt",
+		"to_machine": "beta", "to_path": "inbox/from-self.txt",
 	})
 	mustContain(t, "self transfer", selfTr, "copied 1 file (16 B)")
 

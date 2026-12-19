@@ -9,9 +9,17 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jtsang4/lanesh/internal/auth"
 	"github.com/jtsang4/lanesh/internal/files"
 	"github.com/jtsang4/lanesh/internal/protocol"
 )
+
+func inferMachine(machine, briefing string) string {
+	if strings.TrimSpace(machine) != "" {
+		return machine
+	}
+	return auth.BriefingMachine(briefing)
+}
 
 // --- list_machines ---
 
@@ -76,7 +84,7 @@ func (t *Tools) describeMachine(ctx context.Context, c caller, in DescribeInput)
 	var out text
 	token := t.briefings.Token(c.laneID, m.ID, m.Name, d.Skills.Hash)
 	out.line("[lanesh] briefing for %q", m.Name)
-	out.line("Briefing token: %s (pass it as briefing in calls for this machine)", token)
+	out.line("Briefing: %s (pass as briefing in exec and skill tools for this machine)", token)
 	writeMachine(&out, m, d)
 	return &out, nil
 }
@@ -186,8 +194,8 @@ func machineList(sm *skillMatch) string {
 
 // ReadSkillInput selects what to read from a skill.
 type ReadSkillInput struct {
-	Machine  string   `json:"machine"`
-	Briefing string   `json:"briefing" jsonschema:"briefing token"`
+	Machine  string   `json:"machine,omitempty" jsonschema:"inferred from briefing if omitted"`
+	Briefing string   `json:"briefing,omitempty" jsonschema:"briefing token (omit to receive one)"`
 	Skill    string   `json:"skill"`
 	Path     string   `json:"path,omitempty" jsonschema:"relative file or dir/"`
 	Paths    []string `json:"paths,omitempty" jsonschema:"whole files (no offset/limit)"`
@@ -199,7 +207,7 @@ type ReadSkillInput struct {
 const maxPaths = 20
 
 func (t *Tools) readSkill(ctx context.Context, c caller, in ReadSkillInput) (*text, error) {
-	m, notice, err := t.briefed(ctx, c, "read_skill", "briefing", in.Machine, in.Briefing, in.Skill)
+	m, notice, err := t.briefed(ctx, c, "read_skill", "briefing", inferMachine(in.Machine, in.Briefing), in.Briefing, in.Skill)
 	if err != nil {
 		return nil, err
 	}
@@ -356,8 +364,8 @@ const maxMCPExecWaitMS = 60_000
 
 // ExecInput runs a command.
 type ExecInput struct {
-	Machine    string            `json:"machine"`
-	Briefing   string            `json:"briefing" jsonschema:"briefing token"`
+	Machine    string            `json:"machine,omitempty" jsonschema:"inferred from briefing if omitted"`
+	Briefing   string            `json:"briefing,omitempty" jsonschema:"briefing token (omit to receive one)"`
 	Command    string            `json:"command"`
 	Cwd        string            `json:"cwd,omitempty" jsonschema:"abs or relative to skill/home"`
 	Skill      string            `json:"skill,omitempty" jsonschema:"run in this skill's dir"`
@@ -369,7 +377,7 @@ type ExecInput struct {
 }
 
 func (t *Tools) exec(ctx context.Context, c caller, in ExecInput) (*text, error) {
-	m, notice, err := t.briefed(ctx, c, "exec", "briefing", in.Machine, in.Briefing, in.Skill)
+	m, notice, err := t.briefed(ctx, c, "exec", "briefing", inferMachine(in.Machine, in.Briefing), in.Briefing, in.Skill)
 	if err != nil {
 		return nil, err
 	}
@@ -639,7 +647,6 @@ func (t *Tools) jobList(ctx context.Context, c caller, in JobListInput) (*text, 
 // ReadFileInput reads a file.
 type ReadFileInput struct {
 	Machine   string `json:"machine"`
-	Briefing  string `json:"briefing" jsonschema:"briefing token"`
 	Path      string `json:"path" jsonschema:"abs or home-relative"`
 	StartLine int    `json:"start_line,omitempty" jsonschema:"1-based start line"`
 	EndLine   int    `json:"end_line,omitempty" jsonschema:"1-based end line (inclusive)"`
@@ -648,7 +655,7 @@ type ReadFileInput struct {
 }
 
 func (t *Tools) readFile(ctx context.Context, c caller, in ReadFileInput) (*text, error) {
-	m, notice, err := t.briefed(ctx, c, "read_file", "briefing", in.Machine, in.Briefing, "")
+	m, err := t.online(ctx, c, in.Machine)
 	if err != nil {
 		return nil, err
 	}
@@ -674,9 +681,6 @@ func (t *Tools) readFile(ctx context.Context, c caller, in ReadFileInput) (*text
 		return nil, protoErr(err)
 	}
 	var out text
-	if notice != "" {
-		out.raw(notice)
-	}
 	if res.MIMEType != "" {
 		if res.Truncated {
 			out.line("[lanesh] image %s on %q is %s (%s), above the %s inline image limit; copy it with transfer if you need it.",
@@ -733,7 +737,6 @@ func writeFileLines(out *text, res protocol.FileReadResult) {
 // EditFileInput edits a UTF-8 file by unique replacement(s) or writes whole content.
 type EditFileInput struct {
 	Machine   string                `json:"machine"`
-	Briefing  string                `json:"briefing" jsonschema:"briefing token"`
 	Path      string                `json:"path" jsonschema:"abs or home-relative"`
 	OldText   string                `json:"old_text,omitempty" jsonschema:"unique text to replace"`
 	NewText   string                `json:"new_text,omitempty" jsonschema:"replacement"`
@@ -743,7 +746,7 @@ type EditFileInput struct {
 }
 
 func (t *Tools) editFile(ctx context.Context, c caller, in EditFileInput) (*text, error) {
-	m, notice, err := t.briefed(ctx, c, "edit_file", "briefing", in.Machine, in.Briefing, "")
+	m, err := t.online(ctx, c, in.Machine)
 	if err != nil {
 		return nil, err
 	}
@@ -764,9 +767,6 @@ func (t *Tools) editFile(ctx context.Context, c caller, in EditFileInput) (*text
 			return nil, protoErr(err)
 		}
 		var out text
-		if notice != "" {
-			out.raw(notice)
-		}
 		out.line("[lanesh] wrote %s to %s on %q.", size(res.Size), res.Path, m.Name)
 		return &out, nil
 	}
@@ -791,9 +791,6 @@ func (t *Tools) editFile(ctx context.Context, c caller, in EditFileInput) (*text
 		return nil, protoErr(err)
 	}
 	var out text
-	if notice != "" {
-		out.raw(notice)
-	}
 	if res.Diff == "" {
 		out.line("[lanesh] %s on %q unchanged (%s).", res.Path, m.Name, size(res.Size))
 		return &out, nil
@@ -808,14 +805,13 @@ func (t *Tools) editFile(ctx context.Context, c caller, in EditFileInput) (*text
 // ListDirInput lists a directory tree.
 type ListDirInput struct {
 	Machine       string `json:"machine"`
-	Briefing      string `json:"briefing" jsonschema:"briefing token"`
 	Path          string `json:"path,omitempty" jsonschema:"abs or home-relative (default: home)"`
 	MaxDepth      int    `json:"max_depth,omitempty" jsonschema:"default 4, max 16"`
 	IncludeHidden bool   `json:"include_hidden,omitempty" jsonschema:"include dotfiles (still skips .git, node_modules, etc.)"`
 }
 
 func (t *Tools) listDir(ctx context.Context, c caller, in ListDirInput) (*text, error) {
-	m, notice, err := t.briefed(ctx, c, "list_dir", "briefing", in.Machine, in.Briefing, "")
+	m, err := t.online(ctx, c, in.Machine)
 	if err != nil {
 		return nil, err
 	}
@@ -830,9 +826,6 @@ func (t *Tools) listDir(ctx context.Context, c caller, in ListDirInput) (*text, 
 		return nil, protoErr(err)
 	}
 	var out text
-	if notice != "" {
-		out.raw(notice)
-	}
 	out.line("[lanesh] directory %s on %q:", res.Path, m.Name)
 	writeTree(&out, "", res.Path, res.Entries, res.Truncated, maxTreeLines)
 	return &out, nil
@@ -840,8 +833,8 @@ func (t *Tools) listDir(ctx context.Context, c caller, in ListDirInput) (*text, 
 
 // GrepInput searches text files under a path or inside a skill.
 type GrepInput struct {
-	Machine       string `json:"machine"`
-	Briefing      string `json:"briefing" jsonschema:"briefing token"`
+	Machine       string `json:"machine,omitempty" jsonschema:"inferred from briefing if omitted"`
+	Briefing      string `json:"briefing,omitempty" jsonschema:"briefing token (required with skill)"`
 	Pattern       string `json:"pattern"`
 	Path          string `json:"path,omitempty" jsonschema:"file/dir (required unless skill is set; relative to skill or home)"`
 	Skill         string `json:"skill,omitempty" jsonschema:"search inside this skill"`
@@ -852,15 +845,25 @@ type GrepInput struct {
 }
 
 func (t *Tools) grep(ctx context.Context, c caller, in GrepInput) (*text, error) {
-	m, notice, err := t.briefed(ctx, c, "grep", "briefing", in.Machine, in.Briefing, in.Skill)
-	if err != nil {
-		return nil, err
-	}
 	if in.Pattern == "" {
 		return nil, errors.New("pattern is required")
 	}
 	if strings.TrimSpace(in.Skill) == "" && strings.TrimSpace(in.Path) == "" {
 		return nil, errors.New("give path or skill")
+	}
+	machineRef := inferMachine(in.Machine, in.Briefing)
+	var (
+		m      Machine
+		notice string
+		err    error
+	)
+	if in.Skill != "" {
+		m, notice, err = t.briefed(ctx, c, "grep", "briefing", machineRef, in.Briefing, in.Skill)
+	} else {
+		m, err = t.online(ctx, c, machineRef)
+	}
+	if err != nil {
+		return nil, err
 	}
 	var (
 		header        string
@@ -932,31 +935,20 @@ func (t *Tools) grep(ctx context.Context, c caller, in GrepInput) (*text, error)
 
 // TransferInput copies between machines.
 type TransferInput struct {
-	FromMachine  string `json:"from_machine"`
-	FromBriefing string `json:"from_briefing,omitempty" jsonschema:"optional for (you)"`
-	FromPath     string `json:"from_path"`
-	ToMachine    string `json:"to_machine"`
-	ToBriefing   string `json:"to_briefing,omitempty" jsonschema:"optional for (you)"`
-	ToPath       string `json:"to_path"`
-	Overwrite    bool   `json:"overwrite,omitempty"`
-}
-
-func (t *Tools) briefedTransferSide(ctx context.Context, c caller, param, ref, token string) (Machine, string, error) {
-	m, err := t.online(ctx, c, ref)
-	if err != nil {
-		return Machine{}, "", err
-	}
-	if c.isSelf(m) {
-		return m, "", nil
-	}
-	return t.briefed(ctx, c, "transfer", param, ref, token, "")
+	FromMachine string `json:"from_machine"`
+	FromPath    string `json:"from_path"`
+	ToMachine   string `json:"to_machine"`
+	ToPath      string `json:"to_path"`
+	Overwrite   bool   `json:"overwrite,omitempty"`
 }
 
 func (t *Tools) transfer(ctx context.Context, c caller, in TransferInput) (*text, error) {
-	// Check both machines so that one reply carries every briefing needed.
-	from, fromNotice, fromErr := t.briefedTransferSide(ctx, c, "from_briefing", in.FromMachine, in.FromBriefing)
-	to, toNotice, toErr := t.briefedTransferSide(ctx, c, "to_briefing", in.ToMachine, in.ToBriefing)
-	if err := joinBriefings(fromErr, toErr); err != nil {
+	from, err := t.online(ctx, c, in.FromMachine)
+	if err != nil {
+		return nil, err
+	}
+	to, err := t.online(ctx, c, in.ToMachine)
+	if err != nil {
 		return nil, err
 	}
 	for _, m := range []Machine{from, to} {
@@ -972,12 +964,6 @@ func (t *Tools) transfer(ctx context.Context, c caller, in TransferInput) (*text
 		return nil, fmt.Errorf("transfer failed: %w", protoErr(err))
 	}
 	var out text
-	if fromNotice != "" {
-		out.raw(fromNotice)
-	}
-	if toNotice != "" {
-		out.raw(toNotice)
-	}
 	dest := res.Path
 	if dest == "" {
 		dest = in.ToPath

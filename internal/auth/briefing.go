@@ -45,12 +45,26 @@ func (b *Briefings) Token(laneID, machineID, machineName, skillsHash string) str
 	return machineName + ":" + b.code(laneID, machineID, skillsHash)
 }
 
-// Valid reports whether token matches the machine's current state.
+// Valid reports whether token matches the machine's current state. It accepts
+// either the full "<machine-name>:<code>" form or the bare 8-character code.
 func (b *Briefings) Valid(laneID, machineID, skillsHash, token string) bool {
 	token = strings.TrimSpace(token)
-	i := strings.LastIndexByte(token, ':')
-	if i < 0 {
+	if token == "" {
 		return false
 	}
-	return hmac.Equal([]byte(token[i+1:]), []byte(b.code(laneID, machineID, skillsHash)))
+	code := token
+	if i := strings.LastIndexByte(token, ':'); i >= 0 {
+		code = token[i+1:]
+	}
+	return hmac.Equal([]byte(code), []byte(b.code(laneID, machineID, skillsHash)))
+}
+
+// BriefingMachine extracts the machine name prefix from a "<machine>:<code>"
+// briefing token, or returns "" when token has no non-empty prefix and code.
+func BriefingMachine(token string) string {
+	name, code, ok := strings.Cut(strings.TrimSpace(token), ":")
+	if !ok || strings.TrimSpace(name) == "" || strings.TrimSpace(code) == "" {
+		return ""
+	}
+	return strings.TrimSpace(name)
 }

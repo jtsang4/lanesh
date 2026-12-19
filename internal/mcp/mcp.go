@@ -171,7 +171,7 @@ func (t *Tools) register(s *mcp.Server) {
 		return &mcp.Tool{Name: name, Description: desc, Annotations: ann}
 	}
 	add(s, tool("list_machines", "List machines in this lane (platform, status, permissions, skill count).", ro), t.listMachines)
-	add(s, tool("describe_machine", "Get a machine's environment, skills, and briefing token (required by machine tools).", ro), t.describeMachine)
+	add(s, tool("describe_machine", "Get a machine's environment, skills, and briefing token (for exec and skill tools).", ro), t.describeMachine)
 	add(s, tool("find_skills", "Keyword search skills across machines, or list one machine's skills. Not semantic; use describe_machine when unsure.", ro), t.findSkills)
 	add(s, tool("read_skill", "Read a skill: omit path for SKILL.md + tree; path for a file or dir/; paths for multiple files.", ro), t.readSkill)
 	add(s, tool("get_project", "Get a project's live locations, context, and active todos; omit project to list all.", ro), t.getProject)

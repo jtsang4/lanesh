@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -67,7 +66,7 @@ func TestDiffSkills(t *testing.T) {
 	}
 }
 
-func TestRenderBriefingAndJoin(t *testing.T) {
+func TestRenderBriefing(t *testing.T) {
 	d := protocol.DescribeResult{
 		Environment: protocol.Environment{OS: "darwin", Arch: "arm64", User: "u", Home: "/Users/u", DefaultShell: "zsh", Shells: []string{"bash", "zsh"}},
 		Policy:      protocol.Policy{ExposeSkills: true, AllowExec: true},
@@ -76,11 +75,11 @@ func TestRenderBriefingAndJoin(t *testing.T) {
 			Shadowed: []protocol.ShadowedSkill{{Name: "pdf", Source: "claude"}},
 		},
 	}
-	text := renderBriefing(Machine{Name: "mac"}, d, "mac:abcdefgh", "no briefing token was given", "transfer", "to_briefing", "")
+	text := renderBriefing(Machine{Name: "mac"}, d, "mac:abcdefgh", "no briefing token was given", "exec", "briefing", "")
 	if strings.Contains(text, "Changes since") {
 		t.Fatalf("a briefing without changes must not mention them:\n%s", text)
 	}
-	for _, want := range []string{`[lanesh] nothing was run on "mac"`, `repeat the same transfer call with to_briefing "mac:abcdefgh"`, "no describe_machine needed", "Shell: zsh (also bash)", "- deploy: Deploy things", "pdf (claude)"} {
+	for _, want := range []string{`[lanesh] nothing was run on "mac"`, `repeat the same exec call with briefing "mac:abcdefgh"`, "no describe_machine needed", "Shell: zsh (also bash)", "- deploy: Deploy things", "pdf (claude)"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("missing %q in:\n%s", want, text)
 		}
@@ -88,19 +87,6 @@ func TestRenderBriefingAndJoin(t *testing.T) {
 
 	if !strings.HasSuffix(text, "\n"+EndMarker) {
 		t.Fatalf("briefing must end with the end marker:\n%s", text)
-	}
-
-	a, b := &BriefingRequired{Text: "A\n" + EndMarker}, &BriefingRequired{Text: "B\n" + EndMarker}
-	var br *BriefingRequired
-	if err := joinBriefings(a, nil, b); !errors.As(err, &br) || br.Text != "A\nB\n"+EndMarker {
-		t.Fatalf("joined = %v", err)
-	}
-	other := errors.New("offline")
-	if err := joinBriefings(a, other); !errors.Is(err, other) {
-		t.Fatalf("a non-briefing error must win: %v", err)
-	}
-	if joinBriefings(nil, nil) != nil {
-		t.Fatal("no errors must join to nil")
 	}
 
 	diffText := renderDiffBriefing(Machine{Name: "mac"}, "mac:newtoken", "deploy", "read_skill", "briefing", "Changes since your last briefing:\n~ deploy (updated)")

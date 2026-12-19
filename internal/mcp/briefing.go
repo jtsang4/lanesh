@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -18,25 +17,6 @@ type BriefingRequired struct {
 }
 
 func (e *BriefingRequired) Error() string { return e.Text }
-
-// joinBriefings combines the errors of a call that touches two machines.
-func joinBriefings(errs ...error) error {
-	var texts []string
-	for _, err := range errs {
-		var br *BriefingRequired
-		switch {
-		case err == nil:
-		case errors.As(err, &br):
-			texts = append(texts, strings.TrimRight(strings.TrimSuffix(br.Text, EndMarker), "\n")+"\n")
-		default:
-			return err
-		}
-	}
-	if len(texts) == 0 {
-		return nil
-	}
-	return &BriefingRequired{Text: strings.Join(texts, "") + EndMarker}
-}
 
 func yesNo(b bool) string {
 	if b {
@@ -255,8 +235,8 @@ const maxInstructions = 2000
 
 // instructionsHead must stay within 512 characters.
 const instructionsHead = `Lanesh connects you to the machines of one lane, each with its own skills, shell and files.
-- describe_machine shows a machine's skills and gives a briefing token; pass it as briefing for that machine. If a call returns a briefing instead, nothing ran: retry with its token.
-- Run a skill's scripts on its machine (exec with skill). Move files with transfer.
+- describe_machine shows a machine's environment, skills, and briefing token (for exec and skill tools; omit briefing to receive it in one reply).
+- File tools (read_file, edit_file, list_dir, grep with path, transfer) need only machine. Run a skill's scripts on its machine (exec with skill).
 - Results end with "` + EndMarker + `"; if it is missing, your client cut the output: read less at once.`
 
 // Instructions builds the server instructions for a lane: usage first, then
