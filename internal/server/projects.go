@@ -16,7 +16,83 @@ import (
 )
 
 // inspectTimeout bounds how long a project view waits for its machines.
-const inspectTimeout = 3 * time.Second
+const (
+	inspectTimeout  = 3 * time.Second
+	inspectCacheTTL = 10 * time.Second
+)
+
+type inspectCacheKey struct {
+	laneID    string
+	machineID string
+	path      string
+}
+
+type inspectCacheEntry struct {
+	info    protocol.PathInfo
+	expires time.Time
+}
+
+// inspectCache memoizes successful path.inspect results briefly so repeated
+// get_project calls and UI polls do not hammer remote daemons.
+type inspectCache struct {
+	mu      sync.Mutex
+	ttl     time.Duration
+	entries map[inspectCacheKey]inspectCacheEntry
+}
+
+func newInspectCache(ttl time.Duration) *inspectCache {
+	return &inspectCache{ttl: ttl, entries: map[inspectCacheKey]inspectCacheEntry{}}
+}
+
+func (c *inspectCache) get(laneID, machineID, path string) (protocol.PathInfo, bool) {
+	if c == nil || c.ttl <= 0 {
+		return protocol.PathInfo{}, false
+	}
+	k := inspectCacheKey{laneID: laneID, machineID: machineID, path: path}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.entries[k]
+	if !ok {
+		return protocol.PathInfo{}, false
+	}
+	if time.Now().After(e.expires) {
+		delete(c.entries, k)
+		return protocol.PathInfo{}, false
+	}
+	return e.info, true
+}
+
+func (c *inspectCache) put(laneID, machineID, path string, info protocol.PathInfo) {
+	if c == nil || c.ttl <= 0 || info.Error != "" {
+		return
+	}
+	now := time.Now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.entries) >= 1024 {
+		for k, e := range c.entries {
+			if now.After(e.expires) {
+				delete(c.entries, k)
+			}
+		}
+	}
+	c.entries[inspectCacheKey{laneID: laneID, machineID: machineID, path: path}] = inspectCacheEntry{
+		info: info, expires: now.Add(c.ttl),
+	}
+}
+
+func (c *inspectCache) dropMachine(laneID, machineID string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for k := range c.entries {
+		if k.laneID == laneID && k.machineID == machineID {
+			delete(c.entries, k)
+		}
+	}
+}
 
 // inspectLocations asks each machine about its project locations, all
 // machines at once, and reports the result per location in order.
@@ -49,7 +125,12 @@ func (s *Server) inspectLocations(ctx context.Context, laneID string, locs []sto
 			out[i].Note = "the machine does not allow file access; not checked"
 		default:
 			out[i].MachineName, out[i].Online = v.Name, true
-			byMachine[l.MachineID] = append(byMachine[l.MachineID], i)
+			if cached, ok := s.inspect.get(laneID, l.MachineID, l.Path); ok {
+				info := cached
+				out[i].Info = &info
+			} else {
+				byMachine[l.MachineID] = append(byMachine[l.MachineID], i)
+			}
 		}
 	}
 	if len(removedIDs) > 0 {
@@ -59,6 +140,9 @@ func (s *Server) inspectLocations(ctx context.Context, laneID string, locs []sto
 				out[i].MachineName = names[out[i].MachineID]
 			}
 		}
+	}
+	if len(byMachine) == 0 {
+		return out
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, inspectTimeout)
@@ -77,8 +161,11 @@ func (s *Server) inspectLocations(ctx context.Context, laneID string, locs []sto
 				case err == nil && j < len(res.Paths):
 					info := res.Paths[j]
 					out[i].Info = &info
+					s.inspect.put(laneID, id, locs[i].Path, info)
 				case err != nil && isUnsupported(err):
 					out[i].Note = "the machine runs an older Lanesh and updates itself shortly; not checked"
+				case err != nil && isTimeout(err):
+					out[i].Note = "timed out (machine may be asleep, busy, or waiting on an OS privacy prompt)"
 				case err != nil:
 					out[i].Note = "not checked: " + err.Error()
 				}
@@ -92,6 +179,14 @@ func (s *Server) inspectLocations(ctx context.Context, laneID string, locs []sto
 func isUnsupported(err error) bool {
 	var pe *protocol.Error
 	return errors.As(err, &pe) && pe.Code == protocol.CodeUnsupported
+}
+
+func isTimeout(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var pe *protocol.Error
+	return errors.As(err, &pe) && pe.Code == protocol.CodeTimeout
 }
 
 // actorName names "admin" or an access key for "updated by".

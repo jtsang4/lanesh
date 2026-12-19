@@ -20,7 +20,8 @@ import (
 )
 
 const (
-	pingInterval = 25 * time.Second
+	pingInterval = 20 * time.Second
+	pingTimeout  = 15 * time.Second
 	readLimit    = 32 << 20
 	maxBackoff   = 60 * time.Second
 )
@@ -247,7 +248,7 @@ func (c *laneConn) pingLoop(ctx context.Context, ws *websocket.Conn) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			pctx, cancel := context.WithTimeout(ctx, 3*pingInterval)
+			pctx, cancel := context.WithTimeout(ctx, pingTimeout)
 			err := ws.Ping(pctx)
 			cancel()
 			if err != nil {

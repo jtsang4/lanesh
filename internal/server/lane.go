@@ -92,12 +92,67 @@ func (s *Server) resolveMachine(ctx context.Context, laneID, ref string) (Machin
 	return MachineView{}, fmt.Errorf("no machine %q in this lane (machines: %s)", ref, strings.Join(names, ", "))
 }
 
+func (s *Server) methodTimeout(method string, params any) time.Duration {
+	if s.rpcTimeoutOverride > 0 {
+		return s.rpcTimeoutOverride
+	}
+	const margin = 15 * time.Second
+	switch method {
+	case protocol.MethodDescribe, protocol.MethodStat, protocol.MethodPathInspect:
+		return 20 * time.Second
+	case protocol.MethodFileGrep, protocol.MethodSkillGrep:
+		return 45 * time.Second
+	case protocol.MethodExecStart:
+		if p, ok := params.(protocol.ExecParams); ok {
+			if p.Background {
+				return margin
+			}
+			wait := 30 * time.Second
+			if p.TimeoutMS > 0 {
+				wait = time.Duration(p.TimeoutMS) * time.Millisecond
+			}
+			return wait + margin
+		}
+		return 45 * time.Second
+	case protocol.MethodJobRead:
+		if p, ok := params.(protocol.JobReadParams); ok {
+			wait := time.Duration(p.WaitMS) * time.Millisecond
+			if wait <= 0 && (p.WaitUntil != "" || p.Match != "") {
+				wait = 30 * time.Second
+			}
+			return max(wait+margin, 20*time.Second)
+		}
+		return 45 * time.Second
+	default:
+		return 30 * time.Second
+	}
+}
+
 func (s *Server) call(ctx context.Context, laneID, machineID, method string, params, out any) error {
 	c := s.hub.Get(laneID, machineID)
 	if c == nil {
 		return ErrOffline
 	}
-	err := c.Call(ctx, method, params, out)
+	timeout := s.methodTimeout(method, params)
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	err := c.Call(callCtx, method, params, out)
+	if err != nil && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		name := c.DisplayName
+		if name == "" {
+			name = c.Hello.Name
+		}
+		if name == "" {
+			name = machineID
+		}
+		dur := timeout.Round(time.Second)
+		if dur == 0 {
+			dur = timeout.Round(time.Millisecond)
+		}
+		return protocol.Errorf(protocol.CodeTimeout,
+			"machine %q did not respond within %s (it may be asleep, unreachable, or waiting on an OS privacy prompt)",
+			name, dur)
+	}
 	if err == nil && method == protocol.MethodExecStart {
 		if st, ok := out.(*protocol.JobStatus); ok && st.JobID != "" {
 			s.jobs.remember(laneID, st.JobID, machineID)

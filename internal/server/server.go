@@ -55,6 +55,9 @@ type Server struct {
 	mcp       http.Handler
 	lanes     laneServers
 	jobs      *jobRouter
+	inspect   *inspectCache
+	// rpcTimeoutOverride bounds daemon RPC calls in tests.
+	rpcTimeoutOverride time.Duration
 }
 
 // New opens the store and prepares the server. It returns the generated
@@ -101,8 +104,9 @@ func newWithStore(ctx context.Context, cfg Config, st *store.Store) (*Server, st
 	s := &Server{
 		cfg: cfg, store: st, hub: NewHub(), briefings: auth.NewBriefings(secret),
 		transfers: newTransfers(cfg.TransferMaxBytes, cfg.TransferPartBytes), started: time.Now(), limiter: newLimiter(10, time.Minute),
-		lanes: laneServers{servers: map[string]laneServer{}},
-		jobs:  newJobRouter(),
+		lanes:   laneServers{servers: map[string]laneServer{}},
+		jobs:    newJobRouter(),
+		inspect: newInspectCache(inspectCacheTTL),
 	}
 	generated, err := s.initAdminToken(ctx)
 	if err != nil {

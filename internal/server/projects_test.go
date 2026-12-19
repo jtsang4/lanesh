@@ -6,8 +6,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jtsang4/lanesh/internal/mcp"
+	"github.com/jtsang4/lanesh/internal/protocol"
 	"github.com/jtsang4/lanesh/internal/store"
 )
 
@@ -180,5 +182,33 @@ func TestProjectLocationsOnRemovedMachines(t *testing.T) {
 	h.api(http.MethodGet, "/api/v1/lanes/"+h.laneID+"/audit?action=project.update", nil, &audit, http.StatusOK)
 	if len(audit) != 2 {
 		t.Fatalf("project.update entries = %d, want 2: %v", len(audit), audit)
+	}
+}
+
+func TestInspectCache(t *testing.T) {
+	c := newInspectCache(50 * time.Millisecond)
+	okInfo := protocol.PathInfo{Path: "/repo", Exists: true, Dir: true, Git: true, Branch: "main"}
+	c.put("ln1", "m1", "/repo", okInfo)
+	if got, ok := c.get("ln1", "m1", "/repo"); !ok || got.Branch != "main" {
+		t.Fatalf("cache hit = %+v, %v", got, ok)
+	}
+	// Errors are never cached.
+	c.put("ln1", "m1", "/bad", protocol.PathInfo{Path: "/bad", Error: "permission denied"})
+	if _, ok := c.get("ln1", "m1", "/bad"); ok {
+		t.Fatal("error info must not be cached")
+	}
+	// dropMachine clears only that machine.
+	c.put("ln1", "m2", "/repo", okInfo)
+	c.dropMachine("ln1", "m1")
+	if _, ok := c.get("ln1", "m1", "/repo"); ok {
+		t.Fatal("m1 entry should have been dropped")
+	}
+	if _, ok := c.get("ln1", "m2", "/repo"); !ok {
+		t.Fatal("m2 entry should remain")
+	}
+	// Entries expire after TTL.
+	time.Sleep(70 * time.Millisecond)
+	if _, ok := c.get("ln1", "m2", "/repo"); ok {
+		t.Fatal("expired entry must not be returned")
 	}
 }

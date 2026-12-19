@@ -180,7 +180,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	}, hello.Policy)
 	lane, _ := s.store.GetLane(ctx, m.LaneID)
 
-	c := newConn(ws, m.LaneID, hello)
+	c := newConn(ws, m.LaneID, m.DisplayName, hello)
 	welcome, _ := protocol.NewMessage("", protocol.TypeWelcome, protocol.Welcome{
 		Protocol: min(hello.Protocol, protocol.Version), MinProtocol: protocol.MinVersion, MaxProtocol: protocol.Version,
 		ServerVersion: version.Version, LaneID: m.LaneID, LaneName: lane.Name, MachineName: m.DisplayName,
@@ -192,6 +192,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	slog.Info("machine connected", "lane", m.LaneID, "machine", m.DisplayName, "version", hello.Version)
 	defer func() {
 		s.hub.remove(c)
+		s.inspect.dropMachine(m.LaneID, m.Machine.ID)
 		c.Close(websocket.StatusNormalClosure, "")
 		_ = s.store.TouchMembership(context.WithoutCancel(ctx), m.LaneID, m.Machine.ID)
 		slog.Info("machine disconnected", "lane", m.LaneID, "machine", m.DisplayName)

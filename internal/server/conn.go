@@ -20,18 +20,20 @@ import (
 var ErrOffline = errors.New("machine is offline")
 
 const (
-	pingInterval = 25 * time.Second
+	pingInterval = 20 * time.Second
+	pingTimeout  = 15 * time.Second
 	readLimit    = 32 << 20
 	writeTimeout = 30 * time.Second
 )
 
 // Conn is a connected daemon within one lane.
 type Conn struct {
-	ws        *websocket.Conn
-	LaneID    string
-	MachineID string
-	Hello     protocol.Hello
-	Connected time.Time
+	ws          *websocket.Conn
+	LaneID      string
+	MachineID   string
+	DisplayName string
+	Hello       protocol.Hello
+	Connected   time.Time
 
 	writeMu sync.Mutex
 	nextID  atomic.Uint64
@@ -44,9 +46,9 @@ type Conn struct {
 	once    sync.Once
 }
 
-func newConn(ws *websocket.Conn, laneID string, hello protocol.Hello) *Conn {
+func newConn(ws *websocket.Conn, laneID, displayName string, hello protocol.Hello) *Conn {
 	return &Conn{
-		ws: ws, LaneID: laneID, MachineID: hello.MachineID, Hello: hello, Connected: time.Now(),
+		ws: ws, LaneID: laneID, MachineID: hello.MachineID, DisplayName: displayName, Hello: hello, Connected: time.Now(),
 		pending: map[string]chan protocol.Message{}, closed: make(chan struct{}),
 	}
 }
@@ -142,7 +144,7 @@ func (c *Conn) pingLoop(ctx context.Context) {
 		case <-c.closed:
 			return
 		case <-t.C:
-			pctx, cancel := context.WithTimeout(ctx, 3*pingInterval)
+			pctx, cancel := context.WithTimeout(ctx, pingTimeout)
 			err := c.ws.Ping(pctx)
 			cancel()
 			if err != nil {

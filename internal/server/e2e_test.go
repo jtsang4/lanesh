@@ -850,3 +850,33 @@ func TestAdminAuthAndInstallScripts(t *testing.T) {
 		t.Fatalf("bad join key: %v", err)
 	}
 }
+
+func TestRPCTimeoutPreservesMCPSession(t *testing.T) {
+	h := newHarness(t)
+	h.startMachine("alpha", true)
+	s := h.mcpClient(h.access)
+
+	briefA := match(t, describedToken, mustCall(t, s, "describe_machine", map[string]any{"machine": "alpha"}))
+
+	// Simulate an unresponsive daemon by tightening the per-RPC timeout below
+	// the command's wait duration; the MCP call must fail fast with a clear
+	// error and leave the MCP session healthy for subsequent calls.
+	h.srv.rpcTimeoutOverride = 150 * time.Millisecond
+	start := time.Now()
+	_, errText := call(t, s, "exec", map[string]any{
+		"machine": "alpha", "briefing": briefA, "timeout_ms": 5000,
+		"command": shellCmd("sleep 2", "Start-Sleep -Seconds 2"),
+	})
+	elapsed := time.Since(start)
+	h.srv.rpcTimeoutOverride = 0
+
+	mustContain(t, "rpc timeout error", errText, `machine "alpha" did not respond within`, "OS privacy prompt")
+	if elapsed > 3*time.Second {
+		t.Fatalf("rpc timeout took %v, want fast failure", elapsed)
+	}
+	// The MCP session and daemon connection remain usable immediately after.
+	mustContain(t, "list_machines after timeout", mustCall(t, s, "list_machines", nil), "- alpha:")
+	mustContain(t, "exec after timeout", mustCall(t, s, "exec", map[string]any{
+		"machine": "alpha", "briefing": briefA, "command": shellCmd("echo alive", "Write-Output alive"),
+	}), "alive")
+}
