@@ -89,7 +89,7 @@ curl -fsSL https://lanesh.example.com/install.sh | sh -s -- join https://lanesh.
 
 Or with Node.js: `npx lanesh join https://lanesh.example.com/lanes/<lane-id> --key <join-key>`.
 
-The install script and `lanesh join` install the binary to `~/.lanesh/bin`, make `lanesh` available on your `PATH`, register the machine and start a per-user background service: a launchd agent on macOS, a systemd user unit on Linux, or a scheduled task on Windows. The daemon keeps itself on the same version as the server. Add `--no-exec` to share skills without allowing commands or file access.
+The install script and `lanesh join` install the binary to `~/.lanesh/bin`, make `lanesh` available on your `PATH`, register the machine and start a per-user background service: a launchd agent on macOS, a systemd user unit on Linux, or a scheduled task on Windows. Managed daemons automatically upgrade toward newer server releases (upgrade-only; disable with `[update] auto = false`). Add `--no-exec` to share skills without allowing commands or file access.
 
 ### 4. Connect an agent
 
@@ -193,7 +193,7 @@ All methods store the managed binary in `~/.lanesh/bin` (override with `LANESH_H
 | `lanesh doctor` | Diagnose the installation, service, connectivity and environment |
 | `lanesh start` / `stop` / `restart` | Control the background service |
 | `lanesh config set policy.allow_exec false` | Change what this machine allows (`lanesh config --help` lists all keys) |
-| `lanesh update` | Update now (the daemon also follows the server's version automatically) |
+| `lanesh update` | Update now (managed daemons also upgrade toward newer server releases automatically) |
 | `lanesh leave <lane>` | Leave a lane; the service is removed when no lanes remain |
 
 Commands run as your user, in your login shell's environment, so tools installed through nvm, Homebrew, pipx and similar are on the `PATH`.

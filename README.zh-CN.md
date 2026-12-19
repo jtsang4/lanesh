@@ -89,7 +89,7 @@ curl -fsSL https://lanesh.example.com/install.sh | sh -s -- join https://lanesh.
 
 或者通过 Node.js 运行：`npx lanesh join https://lanesh.example.com/lanes/<lane-id> --key <join-key>`。
 
-安装脚本和 `lanesh join` 会把二进制安装到 `~/.lanesh/bin`、配置好全局 `PATH`、注册当前机器，并启动用户级后台服务：macOS 上是 launchd agent，Linux 上是 systemd 用户服务，Windows 上是计划任务。守护进程会自动与服务端保持同一版本。加上 `--no-exec` 可只共享 skill，不开放命令执行和文件访问。
+安装脚本和 `lanesh join` 会把二进制安装到 `~/.lanesh/bin`、配置好全局 `PATH`、注册当前机器，并启动用户级后台服务：macOS 上是 launchd agent，Linux 上是 systemd 用户服务，Windows 上是计划任务。受管守护进程会自动向更新的服务端发布版本升级（仅升级，不自动降级；可用 `[update] auto = false` 关闭）。加上 `--no-exec` 可只共享 skill，不开放命令执行和文件访问。
 
 ### 4. 接入 Agent
 
@@ -136,7 +136,7 @@ Cursor：添加到全局的 `~/.cursor/mcp.json`。Web 管理界面会为上述�
 | `list_dir` / `grep` | 紧凑目录树浏览，以及在文件系统路径或 skill 目录内进行文本/正则检索 |
 | `transfer` | 在两台机器之间流式传输文件或目录并返回已校验的 SHA-256 |
 | `get_project` / `update_project` | 读取或更新项目：实时位置探侦（软链接真实路径、Git 分支/短提交、worktree、`AGENTS.md`/`CLAUDE.md`）、Markdown 说明与未完成待办摘要 |
-| `get_todo` / `update_todo` | 创建、筛选、读取、打磨、认领（`in_progress`）或收口项目/Lane 级待办，支持 Markdown 方案、清单、修订历史与追加式进展记录 |
+| `get_todo` / `update_todo` | 创建、筛选、读取、打磨、认领（`in_progress`）或收口项目/Lane 级待办，支持 Markdown 方案、清单、修订历史与进展记录 |
 
 **项目（Project）**记录某项工作在哪些机器的哪些路径上（可配置多个），以及写给 Agent 的自由格式 Markdown 说明：项目是什么、有哪些规则、当前进展到哪里。位置信息只是指引，不是限制。每次读取项目时，Lanesh 都会到对应机器上实时检查各个位置（路径是否存在、软链接真实路径、当前 Git 分支与短提交哈希、是否为 worktree、是否包含 `AGENTS.md` 或 `CLAUDE.md`），避免机器侧的状态信息过时。你可以在 Web 管理界面、CLI 或直接让 Agent 维护项目。
 
@@ -193,7 +193,7 @@ lanesh todo add "支持 SSE 断线重连" --project storefront -p high
 | `lanesh doctor` | 诊断安装状态、后台服务、网络连通性与运行环境 |
 | `lanesh start` / `stop` / `restart` | 控制后台服务启停与重启 |
 | `lanesh config set policy.allow_exec false` | 修改本机允许的操作策略（`lanesh config --help` 可查看全部配置项） |
-| `lanesh update` | 立即更新（守护进程平时也会自动跟随服务端版本升级） |
+| `lanesh update` | 立即更新（受管守护进程平时也会自动向更新的服务端发布版本升级） |
 | `lanesh leave <lane>` | 退出指定 Lane；当不再属于任何 Lane 时自动移除后台服务 |
 
 命令以你当前的用户身份、在登录 shell 的环境中执行，因此通过 nvm、Homebrew、pipx 等工具安装的程序都会出现在 `PATH` 中。

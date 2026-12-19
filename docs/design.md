@@ -66,7 +66,7 @@ v1 不包含（见 §16 路线图）：
 | **Access key** | Lane 级凭证，Agent 用它调用该 Lane 的 MCP 端点 |
 | **Briefing** | `describe_machine` 返回的简报令牌，用于 `exec` 与 skill 工具（`read_skill`、带 `skill` 的 `grep`） |
 | **Project** | Lane 内的项目记录：包含工作所在的机器与路径（Locations），以及面向 Agent 的 Markdown 说明（Context）和修订历史 |
-| **Todo** | Lane 内按序号递增（`#1`、`#2`…）的待推进工作项，可归属项目或放在 Lane 收件箱，含 Markdown 方案正文、标题/正文修订历史与追加式进展记录 |
+| **Todo** | Lane 内按序号递增（`#1`、`#2`…）的待推进工作项，可归属项目或放在 Lane 收件箱，含 Markdown 方案正文、标题/正文修订历史与时间线进展记录 |
 
 ## 3. 架构
 
@@ -200,7 +200,7 @@ allow_exec = true      # 是否开放执行与通用文件操作（exec、read_f
 - `exec` 在 `timeout_ms`（等待时长，默认 30 秒，可调）内结束时，直接返回退出码和输出；超时仍未结束时，返回 `status: running` 和 `job_id`，任务转入后台继续运行。
 - `background: true` 时立即返回 `job_id`。
 - 输出写入每个任务独立的环形缓冲（stdout 和 stderr 分开，默认上限各 16MB），超出部分丢弃最早的内容并标记。任务结束后保留一段时间（默认 1 小时）供读取。
-- 返回给 Agent 的输出有内联上限（stdout 与 stderr 合并默认 8,000 字节且受宽字符 token 预算约束，按换行符边界保留头部和尾部，避开主流客户端约 10 KB 落盘线导致的双重截断；省略量小于 256 字节时不截断），省略处写明省略字节区间、已展示尾部区间以及可直接执行的 `job_read` 参数。`job_read` 每次默认读 8KB（CLI 默认 20KB），支持 `stream: "both"` 同次读取双流、负 `offset` 读流末尾、`wait_until: "output" | "idle" | "exit"`（含 300ms 聚包窗口）及 `match` 正则唤醒，`wait_ms` 上限 60 秒以安全低于反向代理超时。
+- 返回给 Agent 的输出有内联上限（stdout 与 stderr 合并默认 8,000 字节且受宽字符 token 预算约束，按换行符边界保留头部和尾部，避开主流客户端约 10 KB 落盘线导致的双重截断；省略量小于 256 字节时不截断），省略处写明省略字节区间、已展示尾部区间以及可直接执行的 `job_read` 参数。`job.read` 的 runner 默认上限为 20 KiB，MCP `job_read` 默认 8 KiB，CLI `lanesh exec` / `lanesh jobs read` 默认请求 64 KiB 分块；支持 `stream: "both"` 同次读取双流、负 `offset` 读流末尾、`wait_until: "output" | "idle" | "exit"`（含 300ms 聚包窗口）及 `match` 正则唤醒，`wait_ms` 上限 60 秒以安全低于反向代理超时。
 - 任务记录发起它的 access key（`owner`）。`job_list` 默认只列出当前 access key 正在运行的任务（按需传 `include_finished` / `limit` / `all` 查看历史或其他 key 的任务），命令摘要折叠为单行。
 - 任务按 Lane 隔离：一个 Lane 发起的任务，只能在同一个 Lane 里读取、写入和终止。
 - 前台执行（未设置 `background`）在写完可选的 `stdin` 后立即关闭标准输入，避免命令等待输入而挂起；`background: true` 时保持标准输入打开，供控制协议 `job.write` 与消费侧 CLI `lanesh jobs write` 使用。
@@ -208,7 +208,7 @@ allow_exec = true      # 是否开放执行与通用文件操作（exec、read_f
 
 **PTY 预留**
 
-- 执行层抽象为 `Runner` 接口，v1 只有管道实现（stdin / stdout / stderr）。
+- 执行层当前为具体的 `runner.Manager`（`internal/runner/runner.go`），v1 只提供管道实现（stdin / stdout / stderr）。
 - 控制协议的 `exec.start` 保留 `pty` 字段，v1 传 `true` 时返回 `unsupported` 错误；MCP 的 `exec` 在支持之前不暴露这个参数，以免占用上下文。
 - 后续实现 PTY（Unix 用 pty，Windows 用 ConPTY）时不需要修改协议的整体结构。
 
@@ -306,7 +306,7 @@ Server ──transfer.receive(ticket)─▶ B ◀──GET /transfers/{id}/downl
 3. 源机器上传，目标机器下载，两者都用 ticket 鉴权。Server 在内存中转发，不落盘；中间最多缓冲两个分段。
 4. 任一方在超时时间内没有连上，传输失败并通知另一方。
 5. 目录传输时打成 tar 流（Go `archive/tar`），保留相对路径和 Unix 权限位；在 Windows 上对权限位做近似处理。
-6. 目标机器先写入临时路径，完成并校验后再原子移动到目标路径。`overwrite` 默认为 `false`。
+6. 目标机器的 `files.Unpack` 先写入临时路径，读完并确认结束标记后在本地原子替换目标路径；随后 Server 比较源端与目标端对未压缩 tar 流计算的 sha256，校验传输流完整性。`overwrite` 默认为 `false`。
 7. tar 流以一个 PAX 全局头作为结束标记，普通文件无法伪造它。接收方只有读到结束标记才会替换目标路径；上传中途失败时 Server 会中断下载流。这样被截断的传输不会覆盖目标路径原有的内容。
 8. 返回文件总字节数、文件数和传输流的 sha256。
 9. 源和目标可以是同一台机器，同样经由 Server 中转。
@@ -537,8 +537,8 @@ Web UI 会为常见客户端生成可以直接复制的配置。
 - **归属**：可选关联一个 Project（`project_id`）；不指定项目时归入 Lane 收件箱。删除项目时将关联待办解绑到收件箱，不丢失记录。
 - **状态机**：`open`（默认待办）、`in_progress`（推进中，记录 `claimed_by` 与 `started_at`）、`blocked`（受阻 / 待人工介入）、`done`（已完成，记录 `completed_at`）、`canceled`（已取消，保留决策记录）。
 - **优先级与标签**：`priority` 为 `high` / `normal`（默认）/ `low`；`tags` 为轻量小写标签数组（最多 10 个，无空格）。
-- **正文（`body`）与修订历史**：自由格式 Markdown（上限 40 KB），承载目标、方案、文件路径与 `- [ ]` 验收清单（服务端自动统计完成进度，Web UI 阅读态支持直接勾选与 `#12` 自动引用跳转）。每次修改递增 `revision` 供乐观锁校验；标题或正文变化时在 `todo_revisions` 保存快照，保留最近 10 个版本，方便审阅与恢复 Agent 的编辑。
-- **进展记录（`todo_notes`）**：append-only 时间线笔记（单条上限 12 KB），记录交接上下文、阻塞原因与完成结论；追加笔记不递增 `revision`，不会与正文编辑产生冲突，也可与新建或状态流转在同一次事务中原子提交。
+- **正文（`body`）与修订历史**：自由格式 Markdown（上限 40 KB），承载目标、方案、文件路径与任务清单（支持 `- [ ]` / `* [ ]` / `+ [ ]` 与有序 `1. [ ]` / `1) [ ]`，服务端自动统计完成进度，Web UI 阅读态支持按源码偏移直接勾选与 `#12` 自动引用跳转）。每次修改递增 `revision` 供乐观锁校验；标题或正文变化时在 `todo_revisions` 保存快照，保留最近 10 个版本，方便审阅与恢复 Agent 的编辑。
+- **进展记录（`todo_notes`）**：按时间排列的笔记（单条上限 12 KB），记录交接上下文、阻塞原因与完成结论；在 MCP 与消费侧 API 中只追加、不修改，也不递增 `revision`，不会与正文编辑产生冲突，还可与新建或状态流转在同一次事务中原子提交；管理员可通过 Admin API / Web UI 删除单条笔记。
 
 **工具**
 
@@ -597,7 +597,7 @@ Server 本身只监听 HTTP，TLS 由反向代理（例如 Coolify / Traefik）�
 - `skill_history`：`lane_id`、`machine_id`、`hash`、`index_json`、`seq`（每台机器内单调递增的序号，不依赖时钟精度）。每个 (Lane, 机器) 保留最近 20 个 skill 索引版本，用于生成变化报告（§8.4）
 - `admin_sessions`：Web UI 登录会话
 - `projects`：`id`、`lane_id`、`name`、`context`、`locations`（JSON：机器 ID 和路径）、`revision`、`created_at`、`updated_at`、`updated_by`；`project_revisions` 保存每个修订的完整快照，保留最近 20 个（迁移 3）
-- `todos`：`id`、`lane_id`、`number`、`project_id`（可空）、`title`、`body`、`status`、`priority`、`tags`（JSON）、`revision`、`claimed_by`、`started_at`、`completed_at`、`created_at`、`created_by`、`updated_at`、`updated_by`；配合 `lane_todo_seq`（Lane 内单调序号）、`todo_revisions`（最近 10 个标题/正文快照）与 `todo_notes`（append-only 进展记录）（迁移 4）
+- `todos`：`id`、`lane_id`、`number`、`project_id`（可空）、`title`、`body`、`status`、`priority`、`tags`（JSON）、`revision`、`claimed_by`、`started_at`、`completed_at`、`created_at`、`created_by`、`updated_at`、`updated_by`；配合 `lane_todo_seq`（Lane 内单调序号）、`todo_revisions`（最近 10 个标题/正文快照）与 `todo_notes`（时间线进展记录，对消费侧只追加、管理员可删除单条）（迁移 4）
 - `audit_log`：`id`、`ts`、`lane_id`、`actor`（access/join key ID、machine ID 或 `admin`）、`action`、`machine_id`、`detail`、`result`
 
 数据库迁移内置在二进制中，启动时自动执行，只追加新的迁移，不修改已发布的迁移。迁移 2 为审计日志的分页补齐了索引：按 Lane（以及按机器、动作、发起者筛选）倒序取一页时直接沿索引读取，不对整个 Lane 的记录排序。
@@ -627,7 +627,7 @@ Server 本身只监听 HTTP，TLS 由反向代理（例如 Coolify / Traefik）�
   - 凭证：发放（明文只显示一次）、吊销、最后使用时间；分页显示
   - 接入片段：各系统的安装加 join 命令；Claude Code、Codex、Cursor 等客户端的 MCP 配置
   - 项目：列表（含各项目未完成待办数）；详情页分「概览」（实时位置检查、Markdown 说明与 20 条修订历史恢复）与「待办」（该项目专属待办工作区）两个子页签
-  - 待办：Lane 级全局工作台（支持按状态分组、跨项目筛选、搜索、快速新建）；详情页支持状态/优先级/归属项目/标签维护、Markdown 方案编辑与冲突处理、阅读态直接勾选 `- [ ]` 复选框与 `#编号` 引用跳转、最近 10 次正文修订对比恢复、时间线进展记录，以及一键复制面向 Agent 的推进/调研指令
+  - 待办：Lane 级全局工作台（支持按状态分组、跨项目筛选、搜索、快速新建）；详情页支持状态/优先级/归属项目/标签维护、Markdown 方案编辑与冲突处理、阅读态按源码偏移直接勾选任务复选框（含无序与有序列表）与 `#编号` 引用跳转、最近 10 次正文修订对比恢复、时间线进展记录，以及一键复制面向 Agent 的推进/调研指令
   - 活动：审计日志，可按机器、动作和凭证筛选，分页加载
 - 实例信息：Server 版本、数据目录、连接数。
 
@@ -704,7 +704,7 @@ Windows 有两处特殊处理：
 ### 11.4 自动升级
 
 - 守护进程在每次握手（`welcome`）时获得 Server 版本。Server 升级重启后，所有守护进程都会重连，从而拿到新版本号。
-- 目标版本 = 所有已连接 Server 中最高的正式版本（不含预发布或开发版本）。只升级，不自动降级。
+- 目标版本 = 所有已连接 Server 中最高的发布版本（`internal/update/update.go` 的 `IsRelease`：接受正式版与 `-rc.*` 候选发布版，排除开发版及其他预发布版）。只升级，不自动降级。
 - 目标版本高于当前版本时：
   1. 从 `https://github.com/jtsang4/lanesh/releases/download/v<version>/` 下载对应平台的独立二进制 `lanesh_<version>_<os>_<arch>[.exe]` 和 `checksums.txt`（直接下载链接，不走 GitHub API，没有限流问题）
   2. 校验 sha256
@@ -794,7 +794,7 @@ LANESH_PUBLIC_URL=https://lanesh.example.com lanesh server
 - **macOS 签名与公证**：独立 `sign-macos` job（`macos-15`）下载 `darwin` 二进制，通过 `scripts/sign-macos.sh` 使用 `Developer ID Application` 签名（固定标识 `com.skemind.lanesh`，使 macOS TCC 权限跨自动升级保持有效）并提交 Apple 公证，重打包 `darwin_*.tar.gz`、刷新 `checksums.txt` 后转为正式 Release。
 - **npm**：独立 job（等待签名发布完成），把启动器包的版本设为标签版本后，通过 npm trusted publishing（GitHub Actions OIDC，无需长期 token）发布，并自动生成 provenance。预发布版本（标签含 `-`）发布到 `next` dist-tag。具体步骤见 `docs/releasing.md`。
 - **版本注入**：通过 `-ldflags` 注入版本号、提交哈希和构建时间。
-- **CI**：仅文档改动时跳过；其他推送和 PR 按路径变更触发对应 job，涵盖三平台 Go 测试（`go mod tidy -diff`、`go vet`、`go test`）、三平台后台服务生命周期测试（`scripts/service-test.sh`）、三平台安装脚本测试（`scripts/install-test.sh`）、golangci-lint 与 actionlint、前端检查与构建、npm 启动器测试、GoReleaser 配置检查，以及快照镜像构建与容器冒烟测试。
+- **CI**：仅文档改动时跳过；其他推送和 PR 按路径变更触发对应 job，涵盖三平台 Go 测试（`go mod tidy -diff`、`go vet`、`go test`）、三平台后台服务生命周期测试（`scripts/service-test.sh`）、三平台安装脚本测试（`scripts/install-test.sh`）、golangci-lint 与 actionlint、前端 lint / 类型检查 / 单元测试 / 构建、npm 启动器测试、GoReleaser 配置检查，以及快照镜像构建与容器冒烟测试。
 
 ## 14. 项目结构
 
@@ -860,7 +860,7 @@ docs/                      # 设计、管理 API、发布流程
 - **核心链路**：Server（Lane、凭证、加入、WebSocket 控制通道）+ 守护进程（握手、心跳、重连）+ SQLite 持久化与迁移
 - **MCP 与 skill 体系**：`list_machines`、`describe_machine`、`find_skills`、`read_skill`、`grep`，非阻塞简报更新通知与精简 diff 拦截，结果与工具 Schema 上下文预算，SSE 心跳保活
 - **执行、文件与消费侧 CLI**：`exec` 与支持双流/条件等待/正则唤醒的 `job_read`、`read_file`（行范围 + 原生图片返回）、`edit_file`（局部替换 diff + 整文件写入）、`list_dir`、`grep`、支持分段上传/gzip/sha256 的 `transfer`，以及无状态消费侧 JSON API 与 `lanesh connect / exec / cp / read / write / edit / ls / grep / jobs / project` 客户端命令，macOS / Linux / Windows 三平台适配
-- **项目与待办上下文**：`get_project` / `update_project`（位置实时探侦、Markdown 上下文与 20 条修订历史）、`get_todo` / `update_todo`（按 Lane 递增编号、状态机与认领防撞车、10 条正文修订快照、append-only 进展笔记、Web UI 交互式复选框与一键复制 Agent 指令、`lanesh todo` CLI）
+- **项目与待办上下文**：`get_project` / `update_project`（位置实时探侦、Markdown 上下文与 20 条修订历史）、`get_todo` / `update_todo`（按 Lane 递增编号、状态机与认领防撞车、10 条正文修订快照、消费侧只追加且管理员可删除单条的进展笔记、Web UI 交互式复选框与一键复制 Agent 指令、`lanesh todo` CLI）
 - **运维与分发**：后台服务管理、`doctor`、自动升级、npm 启动器、安装脚本、GoReleaser 与 GHCR 镜像、嵌入式 SvelteKit 管理界面
 
 ### 后续规划
@@ -877,4 +877,4 @@ docs/                      # 设计、管理 API、发布流程
 - Server 只支持单实例运行。
 - 只消费、未运行守护进程的机器不能作为文件传输的目标。
 - 守护进程重启会终止所有正在运行的任务。
-- 只有正式发布的版本才会触发客户端自动升级；Server 运行开发版本时，客户端不会自动升级。
+- 只有正式发布版和 `-rc.*` 候选发布版才会触发客户端自动升级；Server 运行开发版本或其他预发布版本时，客户端不会自动升级。
