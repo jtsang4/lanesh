@@ -9,26 +9,93 @@ import (
 )
 
 func TestChecklistProgress(t *testing.T) {
-	body := strings.Join([]string{
-		"# Plan",
-		"- [x] First task",
-		"- [ ] Second task",
-		"  * [X] Nested done",
-		"  + [ ] Nested open",
-		"```markdown",
-		"- [ ] Ignored inside code block",
-		"- [x] Also ignored",
-		"```",
-		"~~~",
-		"- [ ] Ignored in tilde fence",
-		"~~~",
-		"- plain bullet",
-		"- [x]not a checkbox (no space)",
-		"- [ ] Final task",
-	}, "\n")
-	done, total := ChecklistProgress(body)
-	if done != 2 || total != 5 {
-		t.Fatalf("ChecklistProgress = (%d, %d), want (2, 5)", done, total)
+	tests := []struct {
+		name      string
+		body      string
+		wantDone  int
+		wantTotal int
+	}{
+		{
+			name: "mixed unordered and fenced blocks",
+			body: strings.Join([]string{
+				"# Plan",
+				"- [x] First task",
+				"- [ ] Second task",
+				"  * [X] Nested done",
+				"  + [ ] Nested open",
+				"```markdown",
+				"- [ ] Ignored inside code block",
+				"- [x] Also ignored",
+				"```",
+				"~~~",
+				"- [ ] Ignored in tilde fence",
+				"~~~",
+				"- plain bullet",
+				"- [x]not a checkbox (no space)",
+				"- [ ] Final task",
+			}, "\n"),
+			wantDone:  2,
+			wantTotal: 5,
+		},
+		{
+			name: "ordered nested and repeated tasks",
+			body: strings.Join([]string{
+				"1. [ ] Same",
+				"2) [x] Second ordered",
+				"  - [ ] Same",
+				"  * [X] Nested checked",
+				"1234567890. [ ] Too many digits",
+			}, "\n"),
+			wantDone:  2,
+			wantTotal: 4,
+		},
+		{
+			name: "inline backticks and short tildes do not open fence",
+			body: strings.Join([]string{
+				"`code`",
+				"- [ ] After single backtick",
+				"```inline```",
+				"- [x] After inline triple backtick",
+				"~~strikethrough~~",
+				"- [ ] after strike",
+				"~approx",
+				"- [ ] after tilde",
+				"```",
+				"- [ ] Inside real fence",
+				"```",
+				"- [ ] After real fence",
+			}, "\n"),
+			wantDone:  1,
+			wantTotal: 5,
+		},
+		{
+			name:      "CRLF endings",
+			body:      "- [ ] One\r\n1. [x] Two\r\n```md\r\n- [ ] Hidden\r\n```\r\n+ [X] Three\r\n",
+			wantDone:  2,
+			wantTotal: 3,
+		},
+		{
+			name: "malformed markers",
+			body: strings.Join([]string{
+				"- [] empty",
+				"- [ ]no-space",
+				"1.[ ] no space after marker",
+				"-[ ] no space after dash",
+				"- [y] bad mark",
+				"- [ ] ",
+			}, "\n"),
+			wantDone:  0,
+			wantTotal: 1,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			done, total := ChecklistProgress(tc.body)
+			if done != tc.wantDone || total != tc.wantTotal {
+				t.Fatalf("ChecklistProgress = (%d, %d), want (%d, %d)", done, total, tc.wantDone, tc.wantTotal)
+			}
+		})
 	}
 }
 

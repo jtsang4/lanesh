@@ -25,7 +25,7 @@
 		TODO_PRIORITIES,
 		TODO_STATUSES,
 		agentPrompt,
-		toggleMarkdownTask,
+		toggleMarkdownTaskAt,
 		type TodoPromptMode
 	} from '#lib/todos.ts';
 	import type { TodoDetail, TodoPriority, TodoRevision, TodoStatus } from '#lib/types.ts';
@@ -92,23 +92,30 @@
 		];
 	});
 
+	let loadSeq = 0;
+	let revSeq = 0;
+
 	async function load() {
+		const seq = ++loadSeq;
+		const laneId = params.lane;
 		const ref = params.todo;
 		try {
-			const td = await api.todo(params.lane, ref);
-			if (ref !== params.todo) return;
+			const td = await api.todo(laneId, ref);
+			if (seq !== loadSeq || laneId !== params.lane || ref !== params.todo) return;
 			todo = td;
 			error = null;
 		} catch (err) {
-			if (ref === params.todo) error = err;
+			if (seq === loadSeq && laneId === params.lane && ref === params.todo) error = err;
 		}
 	}
 
 	async function loadRevisions() {
+		const seq = ++revSeq;
+		const laneId = params.lane;
 		const ref = params.todo;
 		try {
-			const list = await api.todoRevisions(params.lane, ref);
-			if (ref === params.todo) revisions = list;
+			const list = await api.todoRevisions(laneId, ref);
+			if (seq === revSeq && laneId === params.lane && ref === params.todo) revisions = list;
 		} catch {
 			// Secondary panel.
 		}
@@ -117,10 +124,14 @@
 	$effect(() => {
 		void params.lane;
 		void params.todo;
+		loadSeq++;
+		revSeq++;
 		todo = null;
 		error = null;
 		revisions = [];
 		editing = false;
+		saving = false;
+		saveError = '';
 		stale = null;
 		noteDraft = '';
 		noteError = '';
@@ -130,7 +141,9 @@
 	});
 
 	function saved(td: TodoDetail) {
+		loadSeq++;
 		todo = td;
+		error = null;
 		void loadRevisions();
 		lane.todosChanged();
 	}
@@ -158,24 +171,31 @@
 		}
 		saving = true;
 		saveError = '';
+		const laneId = params.lane;
+		const ref = params.todo;
+		const num = todo.number;
 		try {
-			const td = await api.updateTodo(params.lane, todo.number, {
+			const td = await api.updateTodo(laneId, num, {
 				body: draft,
 				base_revision: base
 			});
+			if (laneId !== params.lane || ref !== params.todo) return;
 			stale = null;
 			editing = false;
 			if (td.revision !== base) toasts.show(t('project.saved', { n: td.revision }));
 			saved(td);
 		} catch (err) {
+			if (laneId !== params.lane || ref !== params.todo) return;
 			if (err instanceof ApiError && err.status === 409) {
-				stale = await api.todo(params.lane, todo.number).catch(() => null);
+				const conflict = err.data?.todo as TodoDetail | undefined;
+				stale = conflict ?? (await api.todo(laneId, num).catch(() => null));
+				if (laneId !== params.lane || ref !== params.todo) return;
 				void loadRevisions();
 			} else {
 				saveError = errorMessage(err);
 			}
 		} finally {
-			saving = false;
+			if (laneId === params.lane && ref === params.todo) saving = false;
 		}
 	}
 
@@ -193,9 +213,9 @@
 		}
 	}
 
-	async function toggleTask(index: number) {
+	async function toggleTask(offset: number) {
 		if (!todo || metaBusy) return;
-		const nextBody = toggleMarkdownTask(todo.body, index);
+		const nextBody = toggleMarkdownTaskAt(todo.body, offset);
 		if (nextBody === todo.body) return;
 		metaBusy = true;
 		try {

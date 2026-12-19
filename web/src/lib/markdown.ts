@@ -2,6 +2,7 @@
 // Markdown is converted with marked and always sanitized with DOMPurify before use.
 import DOMPurify from 'dompurify';
 import { Marked, type Tokens } from 'marked';
+import { scanMarkdownTasks } from './tasks.ts';
 
 const baseMarked = new Marked({ gfm: true, breaks: false, async: false });
 
@@ -59,13 +60,23 @@ export function renderMarkdown(src: string, opts: RenderMarkdownOptions = {}): s
 	if (!opts.taskLists && !opts.todoLinkBase) {
 		html = baseMarked.parse(src) as string;
 	} else {
-		let taskIdx = 0;
+		const tasks = opts.taskLists ? scanMarkdownTasks(src) : [];
+		let taskCursor = 0;
+		let blockquoteDepth = 0;
 		const linkBase = opts.todoLinkBase ?? '';
 		const instance = new Marked({
 			gfm: true,
 			breaks: false,
 			async: false,
 			renderer: {
+				blockquote(token: Tokens.Blockquote) {
+					blockquoteDepth++;
+					try {
+						return `<blockquote>\n${this.parser.parse(token.tokens)}</blockquote>\n`;
+					} finally {
+						blockquoteDepth--;
+					}
+				},
 				checkbox() {
 					// Handled inside listitem so task items get clean semantic markup.
 					return '';
@@ -74,10 +85,29 @@ export function renderMarkdown(src: string, opts: RenderMarkdownOptions = {}): s
 					if (!opts.taskLists || !token.task) {
 						return false;
 					}
-					const i = taskIdx++;
 					const checked = Boolean(token.checked);
+					// Match the parent item and advance before recursing into nested list items.
+					let matchedOffset: number | null = null;
+					if (blockquoteDepth === 0) {
+						const nl = token.raw.indexOf('\n');
+						const firstLine = (nl === -1 ? token.raw : token.raw.slice(0, nl))
+							.replace(/\r$/, '')
+							.trim();
+						for (let i = taskCursor; i < tasks.length; i++) {
+							const candidate = tasks[i];
+							if (candidate.checked === checked && candidate.line === firstLine) {
+								matchedOffset = candidate.checkOffset;
+								taskCursor = i + 1;
+								break;
+							}
+						}
+					}
 					const inner = this.parser.parse(token.tokens);
-					return `<li class="task-item${checked ? ' task-done' : ''}"><span class="task-box" data-task-index="${i}" data-checked="${checked}" role="checkbox" aria-checked="${checked}" tabindex="0"></span><div class="task-content">${inner}</div></li>\n`;
+					const box =
+						matchedOffset !== null
+							? `<span class="task-box" data-task-offset="${matchedOffset}" data-checked="${checked}" role="checkbox" aria-checked="${checked}" tabindex="0"></span>`
+							: `<span class="task-box task-static" data-checked="${checked}" aria-hidden="true"></span>`;
+					return `<li class="task-item${checked ? ' task-done' : ''}">${box}<div class="task-content">${inner}</div></li>\n`;
 				},
 				text(token: Tokens.Text | Tokens.Escape) {
 					if (!linkBase) return false;
@@ -98,7 +128,7 @@ export function renderMarkdown(src: string, opts: RenderMarkdownOptions = {}): s
 	}
 	return DOMPurify.sanitize(html, {
 		USE_PROFILES: { html: true },
-		ADD_ATTR: ['data-task-index', 'data-checked', 'role', 'aria-checked', 'tabindex'],
+		ADD_ATTR: ['data-task-offset', 'data-checked', 'role', 'aria-checked', 'tabindex'],
 		FORBID_TAGS: [
 			'img',
 			'style',

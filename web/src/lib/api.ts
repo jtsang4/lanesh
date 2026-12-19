@@ -25,15 +25,22 @@ import type {
 
 export class ApiError extends Error {
 	readonly status: number;
+	readonly data?: Record<string, unknown>;
 
-	constructor(status: number, message: string) {
+	constructor(status: number, message: string, data?: Record<string, unknown>) {
 		super(message);
 		this.name = 'ApiError';
 		this.status = status;
+		this.data = data;
 	}
 }
 
 let redirecting = false;
+let sessionExpiredHandler: (() => void) | undefined;
+
+export function setSessionExpiredHandler(fn: () => void) {
+	sessionExpiredHandler = fn;
+}
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
 	const res = await send(method, path, body);
@@ -85,19 +92,22 @@ async function send(method: string, path: string, body?: unknown): Promise<Respo
 	}
 	if (!res.ok) {
 		let message = res.statusText;
+		let payload: Record<string, unknown> | undefined;
 		try {
-			const data = (await res.json()) as { error?: string };
-			if (data.error) message = data.error;
+			const data = (await res.json()) as Record<string, unknown>;
+			payload = data;
+			if (typeof data.error === 'string' && data.error) message = data.error;
 		} catch {
 			// Non-JSON error body; keep the status text.
 		}
-		throw new ApiError(res.status, message);
+		throw new ApiError(res.status, message, payload);
 	}
 	return res;
 }
 
 /** Sends the user to the login page, remembering where they were. */
 function sessionExpired() {
+	sessionExpiredHandler?.();
 	if (redirecting || location.pathname === resolve('/login')) return;
 	redirecting = true;
 	const next = location.pathname + location.search;

@@ -1,5 +1,11 @@
-import { api } from '../api';
+import { api, setSessionExpiredHandler } from '../api';
 import type { Info, Lane } from '../types';
+
+const resetHooks = new Set<() => void>();
+
+export function onAppReset(fn: () => void) {
+	resetHooks.add(fn);
+}
 
 /** Instance-wide data shared by the shell: lanes for the sidebar and server info. */
 class AppState {
@@ -37,7 +43,10 @@ class AppState {
 		this.lanes = null;
 		this.info = null;
 		this.lanesError = null;
+		for (const fn of resetHooks) fn();
 	}
 }
 
 export const app = new AppState();
+
+setSessionExpiredHandler(() => app.reset());

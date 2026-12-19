@@ -68,47 +68,59 @@
 		resolve('/(app)/lanes/[lane]/todos', { lane: params.lane }).replace(/\/$/, '') + '/'
 	);
 
+	let loadSeq = 0;
+	let revSeq = 0;
+
 	async function load() {
+		const seq = ++loadSeq;
+		const laneId = params.lane;
 		const ref = params.project;
 		try {
-			const p = await api.project(params.lane, ref);
-			if (ref !== params.project) return;
+			const p = await api.project(laneId, ref);
+			if (seq !== loadSeq || laneId !== params.lane || ref !== params.project) return;
 			project = p;
 			error = null;
 		} catch (err) {
-			if (ref === params.project) error = err;
+			if (seq === loadSeq && laneId === params.lane && ref === params.project) error = err;
 		}
 	}
 
 	async function loadRevisions() {
+		const seq = ++revSeq;
+		const laneId = params.lane;
 		const ref = params.project;
 		try {
-			const list = await api.projectRevisions(params.lane, ref);
-			if (ref === params.project) revisions = list;
+			const list = await api.projectRevisions(laneId, ref);
+			if (seq === revSeq && laneId === params.lane && ref === params.project) revisions = list;
 		} catch {
 			// History is secondary; the page itself reports load errors.
 		}
 	}
 
 	$effect(() => {
+		void params.lane;
 		void params.project;
+		loadSeq++;
+		revSeq++;
 		project = null;
 		error = null;
 		revisions = [];
 		editing = false;
+		saving = false;
+		saveError = '';
+		stale = null;
+		void load();
 		void loadRevisions();
 		// Locations are checked on their machines on every load; refresh now and
 		// then, but not while editing.
 		return poll(() => (editing ? undefined : load()), 30_000);
 	});
-	$effect(() => {
-		void params.project;
-		void load();
-	});
 
 	/** Applies a saved project and refreshes what depends on it. */
 	function saved(p: Project) {
+		loadSeq++;
 		project = p;
+		error = null;
 		void loadRevisions();
 		void lane.loadProjects();
 	}
@@ -130,24 +142,31 @@
 		}
 		saving = true;
 		saveError = '';
+		const laneId = params.lane;
+		const ref = params.project;
+		const projectId = project.id;
 		try {
-			const p = await api.updateProject(params.lane, project.id, {
+			const p = await api.updateProject(laneId, projectId, {
 				context: draft,
 				base_revision: base
 			});
+			if (laneId !== params.lane || ref !== params.project) return;
 			stale = null;
 			editing = false;
 			if (p.revision !== base) toasts.show(t('project.saved', { n: p.revision }));
 			saved(p);
 		} catch (err) {
+			if (laneId !== params.lane || ref !== params.project) return;
 			if (err instanceof ApiError && err.status === 409) {
-				stale = await api.project(params.lane, project.id).catch(() => null);
+				const conflict = err.data?.project as Project | undefined;
+				stale = conflict ?? (await api.project(laneId, projectId).catch(() => null));
+				if (laneId !== params.lane || ref !== params.project) return;
 				void loadRevisions();
 			} else {
 				saveError = errorMessage(err);
 			}
 		} finally {
-			saving = false;
+			if (laneId === params.lane && ref === params.project) saving = false;
 		}
 	}
 

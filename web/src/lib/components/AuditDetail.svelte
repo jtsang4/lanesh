@@ -32,11 +32,28 @@
 			{#if str(d.cwd)}<span class="mono path">{str(d.cwd)}</span>{/if}
 			{#if str(d.job_id)}<span class="mono id">{str(d.job_id)}</span>{/if}
 		</div>
-	{:else if entry.action === 'file.read' || entry.action === 'file.write'}
+	{:else if entry.action === 'file.read' || entry.action === 'file.write' || entry.action === 'file.edit'}
 		<code class="cmd path-main" title={str(d.path)}>{str(d.path)}</code>
 		<div class="meta">
+			{#if entry.action === 'file.edit' && num(d.edits) !== null}
+				<span>{tn('activity.edits', num(d.edits) ?? 0)}</span>
+			{/if}
 			{#if size !== null && entry.result === 'ok'}<span>{bytes(size)}</span>{/if}
 			{#if d.overwrite === true}<span>{t('activity.overwrite')}</span>{/if}
+		</div>
+	{:else if entry.action === 'file.list'}
+		<code class="cmd path-main" title={str(d.path)}>{str(d.path) || '~'}</code>
+		<div class="meta">
+			{#if num(d.entries) !== null && entry.result === 'ok'}
+				<span>{tn('activity.entries', num(d.entries) ?? 0)}</span>
+			{/if}
+		</div>
+	{:else if entry.action === 'file.grep'}
+		<code class="cmd path-main" title={str(d.path)}>{str(d.path)}</code>
+		<div class="meta">
+			{#if num(d.matches) !== null && entry.result === 'ok'}
+				<span>{tn('activity.matches', num(d.matches) ?? 0)}</span>
+			{/if}
 		</div>
 	{:else if entry.action === 'transfer'}
 		<code class="cmd" title="{str(d.from_path)} → {str(d.to_machine)}:{str(d.to_path)}"

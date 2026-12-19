@@ -33,41 +33,9 @@ export function agentPrompt(
 		: `Use Lanesh to read todo #${todo.number} (get_todo: "${todo.title}"). Claim #${todo.number} as in_progress and advance it. If blocked, set status=blocked with a note; when finished, mark done with a summary note.`;
 }
 
-/** Toggles the `index`-th GFM task list checkbox outside fenced code blocks. */
-export function toggleMarkdownTask(src: string, targetIndex: number): string {
-	const lines = src.split('\n');
-	let inFence = false;
-	let fenceChar = '';
-	let fenceLen = 0;
-	let idx = 0;
-
-	for (let i = 0; i < lines.length; i++) {
-		const raw = lines[i];
-		const trimmed = raw.replace(/^[ \t]+/, '');
-		if (trimmed.length >= 3 && (trimmed[0] === '`' || trimmed[0] === '~')) {
-			const ch = trimmed[0];
-			let n = 0;
-			while (n < trimmed.length && trimmed[n] === ch) n++;
-			if (!inFence) {
-				inFence = true;
-				fenceChar = ch;
-				fenceLen = n;
-				continue;
-			}
-			if (ch === fenceChar && n >= fenceLen && trimmed.slice(n).trim() === '') {
-				inFence = false;
-				continue;
-			}
-		}
-		if (inFence) continue;
-		const m = /^([ \t]*[-*+][ \t]+\[)([ xX])(\][ \t].*)$/.exec(raw);
-		if (!m) continue;
-		if (idx === targetIndex) {
-			const next = m[2] === ' ' ? 'x' : ' ';
-			lines[i] = `${m[1]}${next}${m[3]}`;
-			return lines.join('\n');
-		}
-		idx++;
-	}
-	return src;
-}
+export {
+	scanMarkdownTasks,
+	toggleMarkdownTask,
+	toggleMarkdownTaskAt,
+	type MarkdownTask
+} from './tasks.ts';

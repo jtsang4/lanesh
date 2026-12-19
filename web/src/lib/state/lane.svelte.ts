@@ -1,6 +1,6 @@
 import { api } from '../api';
 import type { CreatedKey, Key, KeyKind, Lane, LaneSkill, Machine, ProjectSummary } from '../types';
-import { app } from './app.svelte';
+import { app, onAppReset } from './app.svelte';
 import { poll } from './poll';
 
 export interface FreshKey {
@@ -38,9 +38,7 @@ class LaneState {
 
 	#skillsSig: string | null = null;
 
-	/** Starts loading lane `id`. Returns a cleanup function that stops polling. */
-	start(id: string): () => void {
-		this.id = id;
+	#clearData() {
 		this.lane = null;
 		this.error = null;
 		this.machines = null;
@@ -52,6 +50,20 @@ class LaneState {
 		this.projects = null;
 		this.projectsError = null;
 		this.#skillsSig = null;
+	}
+
+	/** Clears all in-memory lane data and revealed credentials (e.g. on logout or session expiry). */
+	reset() {
+		revealed.clear();
+		this.id = '';
+		this.#clearData();
+		this.fresh = {};
+	}
+
+	/** Starts loading lane `id`. Returns a cleanup function that stops polling. */
+	start(id: string): () => void {
+		this.id = id;
+		this.#clearData();
 		this.fresh = revealed.get(id) ?? {};
 
 		void this.loadLane();
@@ -157,50 +169,65 @@ class LaneState {
 	}
 
 	async createKey(kind: KeyKind, name: string, days?: number): Promise<CreatedKey> {
-		const created = await api.createKey(this.id, kind, name, days);
+		const id = this.id;
+		const created = await api.createKey(id, kind, name, days);
 		const entry = {
-			...this.fresh,
+			...revealed.get(id),
 			[kind]: { id: created.key.id, name: created.key.name, token: created.token }
 		};
-		revealed.set(this.id, entry);
-		this.fresh = entry;
-		this.keysChanged();
+		if (this.id !== '') revealed.set(id, entry);
+		if (this.id === id) {
+			this.fresh = entry;
+			this.keysChanged();
+		}
 		return created;
 	}
 
 	async revokeKey(key: Key) {
-		await api.revokeKey(this.id, key.id);
-		const fresh = this.fresh[key.kind];
-		if (fresh?.id === key.id) {
-			const entry = { ...this.fresh };
+		const id = this.id;
+		await api.revokeKey(id, key.id);
+		const current = revealed.get(id);
+		if (current?.[key.kind]?.id === key.id) {
+			const entry = { ...current };
 			delete entry[key.kind];
-			revealed.set(this.id, entry);
-			this.fresh = entry;
+			if (this.id !== '') revealed.set(id, entry);
+			if (this.id === id) this.fresh = entry;
 		}
-		this.keysChanged();
+		if (this.id === id) this.keysChanged();
 	}
 
 	async rename(name: string) {
-		const lane = await api.renameLane(this.id, name);
-		this.lane = lane;
+		const id = this.id;
+		const lane = await api.renameLane(id, name);
+		if (this.id === id) this.lane = lane;
 		app.patchLane(lane);
 	}
 
 	async renameMachine(machineId: string, name: string) {
-		const res = await api.renameMachine(this.id, machineId, name);
-		if (this.machines) {
-			this.machines = this.machines.map((m) => (m.id === machineId ? { ...m, name: res.name } : m));
+		const id = this.id;
+		const res = await api.renameMachine(id, machineId, name);
+		if (this.id === id) {
+			if (this.machines) {
+				this.machines = this.machines.map((m) =>
+					m.id === machineId ? { ...m, name: res.name } : m
+				);
+			}
+			void this.loadSkills();
 		}
-		void this.loadSkills();
 		return res.name;
 	}
 
 	async removeMachine(machineId: string) {
-		await api.removeMachine(this.id, machineId);
-		if (this.machines) this.machines = this.machines.filter((m) => m.id !== machineId);
-		void this.loadSkills();
+		const id = this.id;
+		await api.removeMachine(id, machineId);
+		if (this.id === id) {
+			if (this.machines) this.machines = this.machines.filter((m) => m.id !== machineId);
+			void this.loadSkills();
+		}
 		void app.refreshLanes().catch(() => {});
 	}
 }
 
 export const lane = new LaneState();
+
+onAppReset(() => lane.reset());

@@ -88,11 +88,20 @@
 	});
 
 	let reqSeq = 0;
+	let loadedFilterKey = '';
+	let loadedSearch = '';
 
-	async function load(reset = true) {
+	const filterKey = $derived(
+		`${laneId}|${effectiveProject}|${statusView}|${priorityFilter}|${sortBy}|${search.trim()}`
+	);
+
+	async function load(mode: 'reset' | 'refresh' | 'more' = 'reset') {
 		const seq = ++reqSeq;
-		const offset = reset ? 0 : (items?.length ?? 0);
-		if (!reset) loadingMore = true;
+		const isMore = mode === 'more';
+		const offset = isMore ? (items?.length ?? 0) : 0;
+		const limit =
+			mode === 'refresh' ? Math.min(Math.max(items?.length ?? 0, PAGE_SIZE), 200) : PAGE_SIZE;
+		if (isMore) loadingMore = true;
 		try {
 			const page = await api.todos(laneId, {
 				project: effectiveProject || undefined,
@@ -100,11 +109,11 @@
 				priority: priorityFilter || undefined,
 				q: search.trim() || undefined,
 				sort: sortBy === 'default' ? undefined : sortBy,
-				limit: PAGE_SIZE,
+				limit,
 				offset
 			});
 			if (seq !== reqSeq) return;
-			items = reset ? page.items : [...(items ?? []), ...page.items];
+			items = isMore ? [...(items ?? []), ...page.items] : page.items;
 			total = page.total;
 			error = null;
 		} catch (err) {
@@ -116,25 +125,26 @@
 
 	// Reload whenever filters, lane, project scope, or external mutations change.
 	$effect(() => {
-		void laneId;
-		void effectiveProject;
-		void statusView;
-		void priorityFilter;
-		void sortBy;
+		const key = filterKey;
+		const curSearch = search.trim();
 		void lane.todosVersion;
-		const q = search;
-		const delay = q.trim() ? 180 : 0;
+		const filterChanged = key !== loadedFilterKey;
+		const delay =
+			filterChanged && loadedFilterKey !== '' && curSearch !== loadedSearch && curSearch ? 180 : 0;
+		const mode: 'reset' | 'refresh' = filterChanged ? 'reset' : 'refresh';
 		const timer = setTimeout(() => {
-			void load(true);
+			loadedFilterKey = key;
+			loadedSearch = curSearch;
+			void load(mode);
 		}, delay);
 		return () => clearTimeout(timer);
 	});
 
-	// Poll every 30s to surface updates made by agents.
+	// Poll every 30s to surface updates made by agents without collapsing loaded pages.
 	$effect(() => {
 		void laneId;
 		void effectiveProject;
-		return poll(() => (newTitle.trim() ? undefined : load(true)), 30_000);
+		return poll(() => (newTitle.trim() ? undefined : load('refresh')), 30_000);
 	});
 
 	function statusIcon(status: TodoStatus): IconName {
@@ -178,7 +188,6 @@
 			newPriority = 'normal';
 			toasts.show(t('todos.created', { n: created.number }));
 			lane.todosChanged();
-			await load(true);
 		} catch (err) {
 			addError = errorMessage(err);
 		} finally {
@@ -193,7 +202,6 @@
 			await api.updateTodo(laneId, td.number, { status: next });
 			toasts.show(t('todo.statusUpdated', { status: t(`todos.status.${next}` as MessageKey) }));
 			lane.todosChanged();
-			await load(true);
 		} catch (err) {
 			toasts.show(errorMessage(err), 'error');
 		} finally {
@@ -326,7 +334,7 @@
 	</div>
 
 	{#if error && !items}
-		<ErrorState {error} onretry={() => load(true)} />
+		<ErrorState {error} onretry={() => load('reset')} />
 	{:else if items === null}
 		<div class="card skel-list" aria-busy="true">
 			{#each [0, 1, 2, 3] as i (i)}
@@ -465,7 +473,12 @@
 
 		<div class="foot">
 			{#if items.length < total}
-				<button type="button" class="btn btn-sm" disabled={loadingMore} onclick={() => load(false)}>
+				<button
+					type="button"
+					class="btn btn-sm"
+					disabled={loadingMore}
+					onclick={() => load('more')}
+				>
 					{loadingMore ? t('todos.loadingMore') : t('todos.loadMore')}
 				</button>
 			{/if}

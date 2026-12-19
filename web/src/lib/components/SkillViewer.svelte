@@ -35,17 +35,20 @@
 	let result = $state.raw<Result | null>(null);
 	let files = $state.raw<FileEntry[]>([]);
 	let mode = $state<'rendered' | 'raw'>('rendered');
+	let treeSeq = 0;
+	let fileSeq = 0;
 
 	const path = $derived(file || 'SKILL.md');
 
-	async function fetchResult(skillName: string, p: string, key: string): Promise<Result> {
+	async function fetchResult(
+		lId: string,
+		mId: string,
+		skillName: string,
+		p: string,
+		key: string
+	): Promise<Result> {
 		try {
-			const data = await api.readSkill(
-				laneId,
-				machineId,
-				skillName,
-				p === 'SKILL.md' ? undefined : p
-			);
+			const data = await api.readSkill(lId, mId, skillName, p === 'SKILL.md' ? undefined : p);
 			return { ok: true, data };
 		} catch (error) {
 			cache.delete(key);
@@ -53,39 +56,74 @@
 		}
 	}
 
-	function read(skillName: string, p: string, hash: string): Promise<Result> {
-		const key = `${hash}:${skillName}:${p}`;
+	function read(
+		lId: string,
+		mId: string,
+		skillName: string,
+		p: string,
+		hash: string
+	): Promise<Result> {
+		const key = `${lId}:${mId}:${hash}:${skillName}:${p}`;
 		let pending = cache.get(key);
 		if (!pending) {
-			pending = fetchResult(skillName, p, key);
+			pending = fetchResult(lId, mId, skillName, p, key);
 			cache.set(key, pending);
 		}
 		return pending;
 	}
 
-	async function loadTree(name: string, hash: string) {
-		const r = await read(name, 'SKILL.md', hash);
-		if (name === skill.name && r.ok) files = r.data.files ?? [];
+	async function loadTree(lId: string, mId: string, name: string, hash: string) {
+		const seq = ++treeSeq;
+		const r = await read(lId, mId, name, 'SKILL.md', hash);
+		if (
+			seq === treeSeq &&
+			lId === laneId &&
+			mId === machineId &&
+			name === skill.name &&
+			hash === skill.hash &&
+			r.ok
+		) {
+			files = r.data.files ?? [];
+		}
 	}
 
-	async function loadFile(name: string, p: string, hash: string) {
-		const r = await read(name, p, hash);
-		if (name === skill.name && p === path) result = r;
+	async function loadFile(lId: string, mId: string, name: string, p: string, hash: string) {
+		const seq = ++fileSeq;
+		const r = await read(lId, mId, name, p, hash);
+		if (
+			seq === fileSeq &&
+			lId === laneId &&
+			mId === machineId &&
+			name === skill.name &&
+			p === path &&
+			hash === skill.hash
+		) {
+			result = r;
+		}
 	}
 
 	// Load SKILL.md (which also returns the file tree) whenever the skill changes,
 	// and again when the machine comes back online.
 	$effect(() => {
+		const lId = laneId;
+		const mId = machineId;
+		const name = skill.name;
+		const hash = skill.hash;
 		void online;
 		files = [];
-		void loadTree(skill.name, skill.hash);
+		void loadTree(lId, mId, name, hash);
 	});
 
 	// Load the selected file.
 	$effect(() => {
+		const lId = laneId;
+		const mId = machineId;
+		const name = skill.name;
+		const hash = skill.hash;
+		const p = path;
 		void online;
 		result = null;
-		void loadFile(skill.name, path, skill.hash);
+		void loadFile(lId, mId, name, p, hash);
 	});
 
 	const isOffline = $derived(

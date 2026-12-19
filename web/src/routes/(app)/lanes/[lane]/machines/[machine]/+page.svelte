@@ -32,23 +32,34 @@
 	let renaming = $state(false);
 	let removing = $state(false);
 
+	let indexSeq = 0;
+	let lastMachineKey = '';
+
 	// Refetch the skill index when the machine's index or connection changes.
 	const indexSig = $derived(
 		machine ? `${machine.id}:${machine.skills_hash}:${machine.online}` : ''
 	);
-	async function loadIndex(id: string) {
+	async function loadIndex(laneId: string, id: string) {
+		const seq = ++indexSeq;
 		try {
-			const res = await api.machineSkills(params.lane, id);
-			if (id !== params.machine) return;
+			const res = await api.machineSkills(laneId, id);
+			if (seq !== indexSeq || laneId !== params.lane || id !== params.machine) return;
 			index = res;
 			indexError = null;
 		} catch (err) {
-			if (id === params.machine) indexError = err;
+			if (seq === indexSeq && laneId === params.lane && id === params.machine) indexError = err;
 		}
 	}
 
 	$effect(() => {
-		if (indexSig) void loadIndex(params.machine);
+		const machineKey = `${params.lane}:${params.machine}`;
+		if (machineKey !== lastMachineKey) {
+			lastMachineKey = machineKey;
+			indexSeq++;
+			index = null;
+			indexError = null;
+		}
+		if (indexSig) void loadIndex(params.lane, params.machine);
 	});
 
 	const skills = $derived(index?.skills ?? []);

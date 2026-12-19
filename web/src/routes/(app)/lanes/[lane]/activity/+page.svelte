@@ -57,14 +57,16 @@
 
 	async function load() {
 		const mine = ++seq;
+		const laneId = params.lane;
+		const f = { ...filter };
 		try {
-			const list = await api.audit(params.lane, { ...filter, limit: PAGE });
-			if (mine !== seq) return;
+			const list = await api.audit(laneId, { ...f, limit: PAGE });
+			if (mine !== seq || laneId !== params.lane) return;
 			entries = list;
 			done = list.length < PAGE;
 			error = null;
 		} catch (err) {
-			if (mine === seq) error = err;
+			if (mine === seq && laneId === params.lane) error = err;
 		}
 	}
 
@@ -72,16 +74,18 @@
 		if (!entries?.length || loadingMore) return;
 		loadingMore = true;
 		const mine = seq;
+		const laneId = params.lane;
+		const f = { ...filter };
 		try {
 			const before = entries[entries.length - 1].id;
-			const list = await api.audit(params.lane, { ...filter, before, limit: PAGE });
-			if (mine !== seq) return;
+			const list = await api.audit(laneId, { ...f, before, limit: PAGE });
+			if (mine !== seq || laneId !== params.lane) return;
 			entries = [...entries, ...list];
 			done = list.length < PAGE;
 		} catch (err) {
-			error = err;
+			if (mine === seq && laneId === params.lane) error = err;
 		} finally {
-			loadingMore = false;
+			if (mine === seq && laneId === params.lane) loadingMore = false;
 		}
 	}
 
@@ -89,22 +93,34 @@
 	async function refreshHead() {
 		if (!entries) return;
 		const mine = seq;
-		const list = await api.audit(params.lane, { ...filter, limit: PAGE });
-		if (mine !== seq || !entries) return;
+		const laneId = params.lane;
+		const f = { ...filter };
+		const list = await api.audit(laneId, { ...f, limit: PAGE });
+		if (mine !== seq || !entries || laneId !== params.lane) return;
 		const top = entries[0]?.id ?? 0;
 		const newer = list.filter((e) => e.id > top);
 		if (newer.length === 0) return;
 		fresh = new Set(newer.map((e) => e.id));
-		entries = newer.length === list.length ? list : [...newer, ...entries];
+		if (newer.length === list.length) {
+			entries = list;
+			done = list.length < PAGE;
+		} else {
+			entries = [...newer, ...entries];
+		}
 	}
 
 	$effect(() => {
 		// Reload whenever the lane or the filters change.
 		void params.lane;
-		void filter;
+		void filter.action;
+		void filter.machine;
+		void filter.actor;
+		seq++;
 		entries = null;
 		error = null;
 		done = false;
+		loadingMore = false;
+		fresh = new Set();
 		void load();
 		return poll(refreshHead, 6000);
 	});

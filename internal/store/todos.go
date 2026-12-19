@@ -143,13 +143,14 @@ func (t Todo) Summary() string {
 	return ""
 }
 
-// ChecklistProgress counts GFM task list items (- [ ] / - [x]) in Markdown,
-// ignoring fenced code blocks.
+// ChecklistProgress counts GFM task list items (- [ ] / 1. [x]) in Markdown,
+// ignoring fenced code blocks. Must stay aligned with web/src/lib/tasks.ts.
 func ChecklistProgress(body string) (done, total int) {
 	inFence := false
 	fenceChar := byte(0)
 	fenceLen := 0
 	for _, raw := range strings.Split(body, "\n") {
+		raw = strings.TrimRight(raw, "\r")
 		trimmed := strings.TrimLeft(raw, " \t")
 		if len(trimmed) >= 3 && (trimmed[0] == '`' || trimmed[0] == '~') {
 			ch := trimmed[0]
@@ -157,27 +158,48 @@ func ChecklistProgress(body string) (done, total int) {
 			for n < len(trimmed) && trimmed[n] == ch {
 				n++
 			}
-			if !inFence {
-				inFence = true
-				fenceChar = ch
-				fenceLen = n
+			if n >= 3 {
+				rest := trimmed[n:]
+				if !inFence {
+					// Per CommonMark, backtick fence info strings may not contain backticks.
+					if ch != '`' || !strings.ContainsRune(rest, '`') {
+						inFence = true
+						fenceChar = ch
+						fenceLen = n
+						continue
+					}
+				} else if ch == fenceChar && n >= fenceLen && strings.TrimSpace(rest) == "" {
+					inFence = false
+					continue
+				}
+			}
+		}
+		if inFence || len(trimmed) == 0 {
+			continue
+		}
+		p := 0
+		switch trimmed[0] {
+		case '-', '*', '+':
+			p = 1
+		default:
+			digits := 0
+			for p < len(trimmed) && trimmed[p] >= '0' && trimmed[p] <= '9' && digits < 10 {
+				p++
+				digits++
+			}
+			if digits < 1 || digits > 9 || p >= len(trimmed) || (trimmed[p] != '.' && trimmed[p] != ')') {
 				continue
 			}
-			if ch == fenceChar && n >= fenceLen && strings.TrimSpace(trimmed[n:]) == "" {
-				inFence = false
-				continue
-			}
+			p++
 		}
-		if inFence {
+		wsStart := p
+		for p < len(trimmed) && (trimmed[p] == ' ' || trimmed[p] == '\t') {
+			p++
+		}
+		if p == wsStart {
 			continue
 		}
-		if len(trimmed) < 6 {
-			continue
-		}
-		if trimmed[0] != '-' && trimmed[0] != '*' && trimmed[0] != '+' {
-			continue
-		}
-		rest := strings.TrimLeft(trimmed[1:], " \t")
+		rest := trimmed[p:]
 		if len(rest) < 4 || rest[0] != '[' || rest[2] != ']' || (rest[3] != ' ' && rest[3] != '\t') {
 			continue
 		}

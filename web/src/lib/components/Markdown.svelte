@@ -10,7 +10,7 @@
 		source: string;
 		taskLists?: boolean;
 		todoLinkBase?: string;
-		ontoggleTask?: (index: number) => void;
+		ontoggleTask?: (offset: number) => void;
 	} = $props();
 
 	// renderMarkdown always sanitizes with DOMPurify; the content is untrusted.
@@ -18,10 +18,10 @@
 
 	function handleToggle(target: EventTarget | null) {
 		if (!ontoggleTask || !(target instanceof HTMLElement)) return;
-		const box = target.closest<HTMLElement>('.task-box[data-task-index]');
+		const box = target.closest<HTMLElement>('.task-box[data-task-offset]');
 		if (!box) return;
-		const idx = Number(box.dataset.taskIndex);
-		if (Number.isInteger(idx) && idx >= 0) ontoggleTask(idx);
+		const offset = Number(box.dataset.taskOffset);
+		if (Number.isInteger(offset) && offset >= 0) ontoggleTask(offset);
 	}
 
 	function onclick(e: MouseEvent) {
@@ -30,7 +30,7 @@
 
 	function onkeydown(e: KeyboardEvent) {
 		if (e.key !== ' ' && e.key !== 'Enter') return;
-		if (!(e.target instanceof HTMLElement) || !e.target.matches('.task-box[data-task-index]'))
+		if (!(e.target instanceof HTMLElement) || !e.target.matches('.task-box[data-task-offset]'))
 			return;
 		e.preventDefault();
 		handleToggle(e.target);
@@ -230,13 +230,13 @@
 			font-weight: 500;
 		}
 	}
-	.interactive-tasks :global(.task-box) {
+	.interactive-tasks :global(.task-box[data-task-offset]) {
 		cursor: pointer;
 	}
-	.interactive-tasks :global(.task-box:hover) {
+	.interactive-tasks :global(.task-box[data-task-offset]:hover) {
 		border-color: var(--fg-2);
 	}
-	.interactive-tasks :global(.task-box[data-checked='true']:hover) {
+	.interactive-tasks :global(.task-box[data-task-offset][data-checked='true']:hover) {
 		border-color: var(--green);
 		opacity: 0.88;
 	}

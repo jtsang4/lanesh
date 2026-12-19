@@ -35,6 +35,7 @@ build: ## Build the lanesh binary into ./bin (run `make web` first to embed the 
 test: ## Run Go, web and npm launcher tests
 	go test ./...
 	cd web && $(PNPM) run check
+	cd web && $(PNPM) run test
 	cd build/npm && node --test
 
 .PHONY: lint
