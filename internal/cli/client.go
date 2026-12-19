@@ -120,6 +120,14 @@ func (c laneClient) doLong(ctx context.Context, method, path string, body, out a
 }
 
 func (c laneClient) doWith(ctx context.Context, hc *http.Client, method, path string, body, out any) error {
+	headers := map[string]string{"User-Agent": "lanesh/" + version.Version}
+	if c.machine != "" {
+		headers[mcp.HeaderMachine] = c.machine
+	}
+	return doJSON(ctx, hc, method, c.laneURL()+"/v1"+path, c.accessKey, headers, body, out)
+}
+
+func doJSON(ctx context.Context, hc *http.Client, method, rawURL, token string, headers map[string]string, body, out any) error {
 	var r io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -128,14 +136,13 @@ func (c laneClient) doWith(ctx context.Context, hc *http.Client, method, path st
 		}
 		r = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.laneURL()+"/v1"+path, r)
+	req, err := http.NewRequestWithContext(ctx, method, rawURL, r)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.accessKey)
-	req.Header.Set("User-Agent", "lanesh/"+version.Version)
-	if c.machine != "" {
-		req.Header.Set(mcp.HeaderMachine, c.machine)
+	req.Header.Set("Authorization", "Bearer "+token)
+	for k, v := range headers {
+		req.Header.Set(k, v)
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")

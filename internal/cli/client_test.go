@@ -19,6 +19,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/jtsang4/lanesh/internal/daemon"
+	"github.com/jtsang4/lanesh/internal/files"
+	"github.com/jtsang4/lanesh/internal/protocol"
 	"github.com/jtsang4/lanesh/internal/server"
 )
 
@@ -284,6 +286,37 @@ func TestConsumerCLIEndToEnd(t *testing.T) {
 		t.Fatalf("downloaded png mismatch: %d vs %d, err=%v", len(gotImg), pngBuf.Len(), err)
 	}
 
+	// Whole-file read -o and unjoined cp preserve exact bytes of invalid-UTF8 binary
+	// files and recognized images larger than files.MaxImageInline.
+	rawBin := []byte{0x61, 0x62, 0x63, 0xff, 0xfe, 0x00, 0x80}
+	_ = os.WriteFile(filepath.Join(alphaHome, "notes", "raw.bin"), rawBin, 0o600)
+	localRaw := filepath.Join(t.TempDir(), "raw.bin")
+	if _, _, err = runCLI(t, clientHome, "", "read", "alpha:notes/raw.bin", "-o", localRaw); err != nil {
+		t.Fatalf("read raw binary -o: %v", err)
+	}
+	if gotRaw, err := os.ReadFile(localRaw); err != nil || !bytes.Equal(gotRaw, rawBin) {
+		t.Fatalf("raw binary mismatch: %x vs %x, err=%v", gotRaw, rawBin, err)
+	}
+
+	bigPNG := make([]byte, files.MaxImageInline+1024)
+	copy(bigPNG, "\x89PNG\r\n\x1a\n")
+	copy(bigPNG[len(bigPNG)-len("END_MARKER"):], "END_MARKER")
+	_ = os.WriteFile(filepath.Join(alphaHome, "notes", "big.png"), bigPNG, 0o600)
+	localBigRead := filepath.Join(t.TempDir(), "big-read.png")
+	if _, _, err = runCLI(t, clientHome, "", "read", "alpha:notes/big.png", "-o", localBigRead); err != nil {
+		t.Fatalf("read oversized png -o: %v", err)
+	}
+	if gotBig, err := os.ReadFile(localBigRead); err != nil || !bytes.Equal(gotBig, bigPNG) {
+		t.Fatalf("read oversized png mismatch: len=%d vs %d, err=%v", len(gotBig), len(bigPNG), err)
+	}
+	localBigCp := filepath.Join(t.TempDir(), "big-cp.png")
+	if _, _, err = runCLI(t, clientHome, "", "cp", "alpha:notes/big.png", localBigCp); err != nil {
+		t.Fatalf("cp oversized png (unjoined): %v", err)
+	}
+	if gotBig, err := os.ReadFile(localBigCp); err != nil || !bytes.Equal(gotBig, bigPNG) {
+		t.Fatalf("cp oversized png mismatch: len=%d vs %d, err=%v", len(gotBig), len(bigPNG), err)
+	}
+
 	// cp: machine-to-machine, unjoined local->remote, unjoined remote->local, and joined local->remote via transfer.
 	out, _, err = runCLI(t, clientHome, "", "cp", "alpha:notes/doc.txt", "beta:inbox/doc.txt")
 	if err != nil || !strings.Contains(out, "sha256") {
@@ -400,5 +433,27 @@ func TestEllipsisUTF8(t *testing.T) {
 		if got != tc.want || !utf8.ValidString(got) {
 			t.Errorf("ellipsis(%q, %d) = %q (valid=%v), want %q", tc.s, tc.n, got, utf8.ValidString(got), tc.want)
 		}
+	}
+}
+
+func TestDownloadRemoteFileEmptyTruncated(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var p protocol.FileReadParams
+		_ = json.NewDecoder(r.Body).Decode(&p)
+		if p.Encoding != protocol.EncodingBase64 {
+			t.Errorf("encoding = %q, want %q", p.Encoding, protocol.EncodingBase64)
+		}
+		_ = json.NewEncoder(w).Encode(protocol.FileReadResult{
+			Path: p.Path, Encoding: protocol.EncodingBase64, Size: 100, Truncated: true,
+		})
+	}))
+	t.Cleanup(ts.Close)
+
+	c, err := newLaneClient(ts.URL+"/lanes/ln_test", "lsk_test", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := downloadRemoteFile(context.Background(), c, "alpha", "big.bin"); err == nil || !strings.Contains(err.Error(), "truncated empty chunk") {
+		t.Fatalf("expected truncated empty chunk error, got %v", err)
 	}
 }
