@@ -228,6 +228,10 @@ func TestTodoSectionsEditsAndAtomicCreate(t *testing.T) {
 	mustContain(t, "todo meta", metaOut, `section="body"`, "Notes: 2; latest", "Second progress note")
 	bodyPage := mustCall(t, s, "get_todo", map[string]any{"id": "1", "section": "body", "offset": 4000, "limit": 2000})
 	mustContain(t, "todo body page", bodyPage, "begin body (bytes ", "中文详情行")
+	negLimitBody := mustCall(t, s, "get_todo", map[string]any{"id": "1", "section": "body", "limit": -1})
+	if len(negLimitBody) > 10_000 {
+		t.Fatalf("get_todo(section=body, limit=-1) bypassed inline budget: %d bytes", len(negLimitBody))
+	}
 	notesEarly := mustCall(t, s, "get_todo", map[string]any{"id": "1", "section": "notes", "offset": 0, "limit": 1})
 	mustContain(t, "todo earliest note reachable", notesEarly, "Notes (1-1 of 2):", "汉汉汉", `section="notes", offset=1`)
 	notesLatest := mustCall(t, s, "get_todo", map[string]any{"id": "1", "section": "notes", "offset": -1})

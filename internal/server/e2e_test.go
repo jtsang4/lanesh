@@ -26,6 +26,7 @@ import (
 	"github.com/jtsang4/lanesh/internal/daemon"
 	"github.com/jtsang4/lanesh/internal/mcp"
 	"github.com/jtsang4/lanesh/internal/protocol"
+	"github.com/jtsang4/lanesh/internal/runner"
 )
 
 const testAdminToken = "lsa_test_admin_token"
@@ -284,8 +285,8 @@ func mustContain(t *testing.T, what, text string, want ...string) {
 }
 
 var (
-	describedToken = regexp.MustCompile(`Briefing: ([a-z]+:[a-z2-7]{8})`)
-	offeredToken   = regexp.MustCompile(`with briefing "([a-z]+:[a-z2-7]{8})"`)
+	describedToken = regexp.MustCompile(`Briefing: ([a-z0-9-]+:[a-z2-7]{8})`)
+	offeredToken   = regexp.MustCompile(`with briefing "([a-z0-9-]+:[a-z2-7]{8})"`)
 )
 
 func match(t *testing.T, re *regexp.Regexp, text string) string {
@@ -879,4 +880,35 @@ func TestRPCTimeoutPreservesMCPSession(t *testing.T) {
 	mustContain(t, "exec after timeout", mustCall(t, s, "exec", map[string]any{
 		"machine": "alpha", "briefing": briefA, "command": shellCmd("echo alive", "Write-Output alive"),
 	}), "alive")
+
+	// Renaming a live machine updates the connection's display name immediately
+	// so subsequent timeout errors report the new name rather than the stale one.
+	var views []MachineView
+	h.api(http.MethodGet, "/api/v1/lanes/"+h.laneID+"/machines", nil, &views, http.StatusOK)
+	h.api(http.MethodPatch, "/api/v1/lanes/"+h.laneID+"/machines/"+views[0].ID, map[string]string{"name": "alpha-renamed"}, nil, http.StatusOK)
+	briefRenamed := match(t, describedToken, mustCall(t, s, "describe_machine", map[string]any{"machine": "alpha-renamed"}))
+	h.srv.rpcTimeoutOverride = 150 * time.Millisecond
+	_, errRenamed := call(t, s, "exec", map[string]any{
+		"machine": "alpha-renamed", "briefing": briefRenamed, "timeout_ms": 5000,
+		"command": shellCmd("sleep 2", "Start-Sleep -Seconds 2"),
+	})
+	h.srv.rpcTimeoutOverride = 0
+	mustContain(t, "renamed rpc timeout error", errRenamed, `machine "alpha-renamed" did not respond within`)
+}
+
+func TestMethodTimeoutClamping(t *testing.T) {
+	s := &Server{}
+	const margin = 15 * time.Second
+	if got := s.methodTimeout(protocol.MethodExecStart, protocol.ExecParams{TimeoutMS: 999_999_999}); got != runner.MaxWait+margin {
+		t.Fatalf("exec huge timeout_ms = %v, want %v", got, runner.MaxWait+margin)
+	}
+	if got := s.methodTimeout(protocol.MethodExecStart, protocol.ExecParams{Background: true, TimeoutMS: 999_999_999}); got != margin {
+		t.Fatalf("exec background timeout = %v, want %v", got, margin)
+	}
+	if got := s.methodTimeout(protocol.MethodJobRead, protocol.JobReadParams{WaitMS: 999_999_999}); got != runner.MaxReadWait+margin {
+		t.Fatalf("job_read huge wait_ms = %v, want %v", got, runner.MaxReadWait+margin)
+	}
+	if got := s.methodTimeout(protocol.MethodJobRead, protocol.JobReadParams{WaitMS: -5000}); got != 20*time.Second {
+		t.Fatalf("job_read negative wait_ms = %v, want 20s", got)
+	}
 }

@@ -54,7 +54,7 @@ func (b *Briefings) Valid(laneID, machineID, skillsHash, token string) bool {
 	}
 	code := token
 	if i := strings.LastIndexByte(token, ':'); i >= 0 {
-		code = token[i+1:]
+		code = strings.TrimSpace(token[i+1:])
 	}
 	return hmac.Equal([]byte(code), []byte(b.code(laneID, machineID, skillsHash)))
 }
@@ -62,9 +62,15 @@ func (b *Briefings) Valid(laneID, machineID, skillsHash, token string) bool {
 // BriefingMachine extracts the machine name prefix from a "<machine>:<code>"
 // briefing token, or returns "" when token has no non-empty prefix and code.
 func BriefingMachine(token string) string {
-	name, code, ok := strings.Cut(strings.TrimSpace(token), ":")
-	if !ok || strings.TrimSpace(name) == "" || strings.TrimSpace(code) == "" {
+	token = strings.TrimSpace(token)
+	i := strings.LastIndexByte(token, ':')
+	if i <= 0 {
 		return ""
 	}
-	return strings.TrimSpace(name)
+	name := strings.TrimSpace(token[:i])
+	code := strings.TrimSpace(token[i+1:])
+	if name == "" || code == "" {
+		return ""
+	}
+	return name
 }

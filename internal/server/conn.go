@@ -28,29 +28,43 @@ const (
 
 // Conn is a connected daemon within one lane.
 type Conn struct {
-	ws          *websocket.Conn
-	LaneID      string
-	MachineID   string
-	DisplayName string
-	Hello       protocol.Hello
-	Connected   time.Time
+	ws        *websocket.Conn
+	LaneID    string
+	MachineID string
+	Hello     protocol.Hello
+	Connected time.Time
 
 	writeMu sync.Mutex
 	nextID  atomic.Uint64
 
-	mu      sync.Mutex
-	pending map[string]chan protocol.Message
-	env     protocol.Environment
-	skills  protocol.SkillIndex
-	closed  chan struct{}
-	once    sync.Once
+	mu          sync.Mutex
+	displayName string
+	pending     map[string]chan protocol.Message
+	env         protocol.Environment
+	skills      protocol.SkillIndex
+	closed      chan struct{}
+	once        sync.Once
 }
 
 func newConn(ws *websocket.Conn, laneID, displayName string, hello protocol.Hello) *Conn {
 	return &Conn{
-		ws: ws, LaneID: laneID, MachineID: hello.MachineID, DisplayName: displayName, Hello: hello, Connected: time.Now(),
+		ws: ws, LaneID: laneID, MachineID: hello.MachineID, displayName: displayName, Hello: hello, Connected: time.Now(),
 		pending: map[string]chan protocol.Message{}, closed: make(chan struct{}),
 	}
+}
+
+// Name returns the machine's current lane display name.
+func (c *Conn) Name() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.displayName
+}
+
+// SetName updates the machine's lane display name after a live rename.
+func (c *Conn) SetName(name string) {
+	c.mu.Lock()
+	c.displayName = name
+	c.mu.Unlock()
 }
 
 func (c *Conn) send(ctx context.Context, m protocol.Message) error {

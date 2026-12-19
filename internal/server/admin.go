@@ -314,9 +314,13 @@ func (s *Server) apiRenameMachine(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := s.store.RenameMembership(r.Context(), l.ID, r.PathValue("machine"), name); err != nil {
+	machineID := r.PathValue("machine")
+	if err := s.store.RenameMembership(r.Context(), l.ID, machineID, name); err != nil {
 		writeError(w, http.StatusNotFound, "machine not found")
 		return
+	}
+	if c := s.hub.Get(l.ID, machineID); c != nil {
+		c.SetName(name)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"name": name})
 }

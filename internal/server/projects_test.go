@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -226,11 +227,17 @@ func TestLargeProjectPagination(t *testing.T) {
 
 	bigCtx := "# Big\n" + strings.Repeat("项目架构与规范说明行。\n", 400) + "TAIL_MARKER\n"
 	mustCall(t, s, "update_project", map[string]any{"project": "BigProj", "create": true, "context": bigCtx})
+	for i := 1; i <= 10; i++ {
+		mustCall(t, s, "update_todo", map[string]any{
+			"title":   fmt.Sprintf("Active task %d with a fairly descriptive title for budget verification", i),
+			"project": "BigProj",
+		})
+	}
 	p1 := mustCall(t, s, "get_project", map[string]any{"project": "BigProj"})
 	if len(p1) > 10_000 {
-		t.Fatalf("get_project exceeded 10KB inline ceiling: %d bytes", len(p1))
+		t.Fatalf("get_project exceeded 10KB inline ceiling with active todos: %d bytes", len(p1))
 	}
-	mustContain(t, "big project page 1", p1, "begin context (bytes 0-", `get_project(project="BigProj", offset=`)
+	mustContain(t, "big project page 1", p1, "begin context (bytes 0-", `get_project(project="BigProj", offset=`, "Active todos (10):", "Active task 10")
 	p2 := mustCall(t, s, "get_project", map[string]any{"project": "BigProj", "offset": 7000})
 	mustContain(t, "big project page 2", p2, "TAIL_MARKER")
 }

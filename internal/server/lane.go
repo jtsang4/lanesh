@@ -14,6 +14,7 @@ import (
 
 	"github.com/jtsang4/lanesh/internal/mcp"
 	"github.com/jtsang4/lanesh/internal/protocol"
+	"github.com/jtsang4/lanesh/internal/runner"
 	"github.com/jtsang4/lanesh/internal/store"
 )
 
@@ -107,9 +108,9 @@ func (s *Server) methodTimeout(method string, params any) time.Duration {
 			if p.Background {
 				return margin
 			}
-			wait := 30 * time.Second
+			wait := runner.DefaultWait
 			if p.TimeoutMS > 0 {
-				wait = time.Duration(p.TimeoutMS) * time.Millisecond
+				wait = min(time.Duration(p.TimeoutMS)*time.Millisecond, runner.MaxWait)
 			}
 			return wait + margin
 		}
@@ -118,8 +119,9 @@ func (s *Server) methodTimeout(method string, params any) time.Duration {
 		if p, ok := params.(protocol.JobReadParams); ok {
 			wait := time.Duration(p.WaitMS) * time.Millisecond
 			if wait <= 0 && (p.WaitUntil != "" || p.Match != "") {
-				wait = 30 * time.Second
+				wait = runner.DefaultWait
 			}
+			wait = min(max(wait, 0), runner.MaxReadWait)
 			return max(wait+margin, 20*time.Second)
 		}
 		return 45 * time.Second
@@ -138,7 +140,7 @@ func (s *Server) call(ctx context.Context, laneID, machineID, method string, par
 	defer cancel()
 	err := c.Call(callCtx, method, params, out)
 	if err != nil && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-		name := c.DisplayName
+		name := c.Name()
 		if name == "" {
 			name = c.Hello.Name
 		}

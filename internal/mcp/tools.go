@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -478,7 +477,8 @@ func (t *Tools) resolveJobMachine(ctx context.Context, c caller, machineRef, job
 }
 
 func (t *Tools) jobRead(ctx context.Context, c caller, in JobReadInput) (*text, error) {
-	m, err := t.resolveJobMachine(ctx, c, in.Machine, in.JobID)
+	jobID := strings.TrimSpace(in.JobID)
+	m, err := t.resolveJobMachine(ctx, c, in.Machine, jobID)
 	if err != nil {
 		return nil, err
 	}
@@ -497,11 +497,15 @@ func (t *Tools) jobRead(ctx context.Context, c caller, in JobReadInput) (*text, 
 			stream = "stdout"
 		}
 	}
+	limit := in.Limit
+	if limit <= 0 {
+		limit = fileReadBudget
+	}
 	var res protocol.JobReadResult
 	err = t.backend.Call(ctx, c.laneID, m.ID, protocol.MethodJobRead,
 		protocol.JobReadParams{
-			JobID: in.JobID, Stream: stream, Offset: in.Offset, StderrOffset: in.StderrOffset,
-			Limit: cmp.Or(in.Limit, fileReadBudget), WaitMS: in.WaitMS,
+			JobID: jobID, Stream: stream, Offset: in.Offset, StderrOffset: in.StderrOffset,
+			Limit: limit, WaitMS: in.WaitMS,
 			WaitUntil: in.WaitUntil, Match: in.Match,
 		}, &res)
 	if err != nil {
@@ -577,13 +581,14 @@ type JobKillInput struct {
 }
 
 func (t *Tools) jobKill(ctx context.Context, c caller, in JobKillInput) (*text, error) {
-	m, err := t.resolveJobMachine(ctx, c, in.Machine, in.JobID)
+	jobID := strings.TrimSpace(in.JobID)
+	m, err := t.resolveJobMachine(ctx, c, in.Machine, jobID)
 	if err != nil {
 		return nil, err
 	}
 	var st protocol.JobStatus
-	err = t.backend.Call(ctx, c.laneID, m.ID, protocol.MethodJobKill, protocol.JobKillParams{JobID: in.JobID, Signal: in.Signal}, &st)
-	t.audit(ctx, c, "job.kill", m, map[string]any{"job_id": in.JobID, "signal": in.Signal}, err)
+	err = t.backend.Call(ctx, c.laneID, m.ID, protocol.MethodJobKill, protocol.JobKillParams{JobID: jobID, Signal: in.Signal}, &st)
+	t.audit(ctx, c, "job.kill", m, map[string]any{"job_id": jobID, "signal": in.Signal}, err)
 	if err != nil {
 		return nil, protoErr(err)
 	}
@@ -859,7 +864,9 @@ func (t *Tools) grep(ctx context.Context, c caller, in GrepInput) (*text, error)
 	if in.Pattern == "" {
 		return nil, errors.New("pattern is required")
 	}
-	if strings.TrimSpace(in.Skill) == "" && strings.TrimSpace(in.Path) == "" {
+	skill := strings.TrimSpace(in.Skill)
+	path := strings.TrimSpace(in.Path)
+	if skill == "" && path == "" {
 		return nil, errors.New("give path or skill")
 	}
 	machineRef := inferMachine(in.Machine, in.Briefing)
@@ -868,8 +875,8 @@ func (t *Tools) grep(ctx context.Context, c caller, in GrepInput) (*text, error)
 		notice string
 		err    error
 	)
-	if in.Skill != "" {
-		m, notice, err = t.briefed(ctx, c, "grep", "briefing", machineRef, in.Briefing, in.Skill)
+	if skill != "" {
+		m, notice, err = t.briefed(ctx, c, "grep", "briefing", machineRef, in.Briefing, skill)
 	} else {
 		m, err = t.online(ctx, c, machineRef)
 	}
@@ -884,13 +891,13 @@ func (t *Tools) grep(ctx context.Context, c caller, in GrepInput) (*text, error)
 		truncated     bool
 		skipped       []string
 	)
-	if in.Skill != "" {
+	if skill != "" {
 		if err := requirePolicy(m, false); err != nil {
 			return nil, err
 		}
 		var res protocol.SkillGrepResult
 		err = t.backend.Call(ctx, c.laneID, m.ID, protocol.MethodSkillGrep, protocol.SkillGrepParams{
-			Skill: in.Skill, Pattern: in.Pattern, Path: in.Path, Regex: in.Regex,
+			Skill: skill, Pattern: in.Pattern, Path: path, Regex: in.Regex,
 			IgnoreCase: !in.CaseSensitive, Glob: in.Glob, MaxMatches: in.MaxMatches,
 		}, &res)
 		if err != nil {
@@ -905,10 +912,10 @@ func (t *Tools) grep(ctx context.Context, c caller, in GrepInput) (*text, error)
 		}
 		var res protocol.FileGrepResult
 		err = t.backend.Call(ctx, c.laneID, m.ID, protocol.MethodFileGrep, protocol.FileGrepParams{
-			Path: in.Path, Pattern: in.Pattern, Regex: in.Regex, IgnoreCase: !in.CaseSensitive,
+			Path: path, Pattern: in.Pattern, Regex: in.Regex, IgnoreCase: !in.CaseSensitive,
 			Glob: in.Glob, MaxMatches: in.MaxMatches,
 		}, &res)
-		t.audit(ctx, c, "file.grep", m, map[string]any{"path": in.Path, "matches": len(res.Matches)}, err)
+		t.audit(ctx, c, "file.grep", m, map[string]any{"path": path, "matches": len(res.Matches)}, err)
 		if err != nil {
 			return nil, protoErr(err)
 		}

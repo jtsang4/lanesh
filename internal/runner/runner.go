@@ -254,11 +254,11 @@ func inline(r *ring, jobID, stream string, maxOut int) (text string, total int64
 	limit := maxOut
 	// Cap wide-character (e.g. CJK) output by estimated tokens too: ~30% of
 	// byte budget corresponds to ~2,400 tokens for the 8,000-byte default,
-	// avoiding client-side spill-to-disk on dense CJK output while leaving
-	// ASCII output governed by the byte budget.
-	if maxTokens := max(maxOut*3/10, 100); len(data) <= limit {
+	// applied monotonically regardless of whether len(data) <= maxOut.
+	if maxTokens := max(maxOut*3/10, 100); len(data) > 0 {
 		if tok := estimateTokensBytes(data); tok > maxTokens {
-			limit = max(len(data)*maxTokens/tok, 64)
+			tokLimit := max(len(data)*maxTokens/tok, 64)
+			limit = min(limit, tokLimit)
 		}
 	}
 	minOmit := min(minInlineOmitBytes, max(limit/2, 1))
@@ -279,21 +279,23 @@ func inline(r *ring, jobID, stream string, maxOut int) (text string, total int64
 	if dropped > 0 {
 		note = fmt.Sprintf("[lanesh] %d earlier bytes were dropped from the job's buffer\n", dropped)
 	}
-	sep := "\n"
-	if bytes.HasSuffix(head, []byte("\n")) {
-		sep = ""
+	sep := ""
+	if len(head) > 0 && !bytes.HasSuffix(head, []byte("\n")) {
+		sep = "\n"
 	}
 	tailNote := ""
+	tailPart := ""
 	if len(tail) > 0 {
 		tailNote = fmt.Sprintf("; tail %d-%d shown below", omittedEnd, total)
+		tailPart = "\n" + toText(tail)
 	}
 	jobArg := ""
 	if jobID != "" {
 		jobArg = fmt.Sprintf(" job_id=%q", jobID)
 	}
 	readLimit := min(omitted, int64(hintReadLimit))
-	return fmt.Sprintf("%s%s%s[lanesh] %d bytes omitted (bytes %d-%d%s); read with job_read%s stream=%s offset=%d limit=%d\n%s",
-		note, toText(head), sep, omitted, omittedStart, omittedEnd, tailNote, jobArg, stream, omittedStart, readLimit, toText(tail)), total, true
+	return fmt.Sprintf("%s%s%s[lanesh] %d bytes omitted (bytes %d-%d%s); read with job_read%s stream=%s offset=%d limit=%d%s",
+		note, toText(head), sep, omitted, omittedStart, omittedEnd, tailNote, jobArg, stream, omittedStart, readLimit, tailPart), total, true
 }
 
 func (m *Manager) status(j *job, maxOut int) protocol.JobStatus {
@@ -415,13 +417,25 @@ func (m *Manager) Read(ctx context.Context, p protocol.JobReadParams) (protocol.
 	if stream == "stderr" {
 		rawErrOff = p.Offset
 	}
+	// For match, watch from the requested tail so existing tail lines match
+	// immediately and are not lost if more output arrives before we read.
+	// For non-match waits (output/idle), watch from current stream end for new
+	// bytes, then resolve negative offsets against the post-wait end.
 	watchOutOff := rawOutOff
 	if watchOutOff < 0 {
-		_, _, watchOutOff, _ = j.stdout.ReadAt(0, 0)
+		if matchRe != nil {
+			watchOutOff = resolveStreamOffset(j.stdout, rawOutOff)
+		} else {
+			_, _, watchOutOff, _ = j.stdout.ReadAt(0, 0)
+		}
 	}
 	watchErrOff := rawErrOff
 	if watchErrOff < 0 {
-		_, _, watchErrOff, _ = j.stderr.ReadAt(0, 0)
+		if matchRe != nil {
+			watchErrOff = resolveStreamOffset(j.stderr, rawErrOff)
+		} else {
+			_, _, watchErrOff, _ = j.stderr.ReadAt(0, 0)
+		}
 	}
 
 	wait := time.Duration(p.WaitMS) * time.Millisecond
@@ -438,12 +452,19 @@ func (m *Manager) Read(ctx context.Context, p protocol.JobReadParams) (protocol.
 	matched := false
 	if wait > 0 {
 		matched = j.waitForRead(ctx, stream, watchOutOff, watchErrOff, wait, waitUntil, idleWait, limit, matchRe)
-	} else if matchRe != nil {
-		matched = j.matchesNew(stream, resolveStreamOffset(j.stdout, rawOutOff), resolveStreamOffset(j.stderr, rawErrOff), matchRe)
 	}
 
-	outOff := resolveStreamOffset(j.stdout, rawOutOff)
-	errOff := resolveStreamOffset(j.stderr, rawErrOff)
+	var outOff, errOff int64
+	if matchRe != nil && rawOutOff < 0 {
+		outOff = watchOutOff
+	} else {
+		outOff = resolveStreamOffset(j.stdout, rawOutOff)
+	}
+	if matchRe != nil && rawErrOff < 0 {
+		errOff = watchErrOff
+	} else {
+		errOff = resolveStreamOffset(j.stderr, rawErrOff)
+	}
 
 	status, code, _ := j.state()
 	if stream == "both" {
@@ -482,14 +503,15 @@ func (m *Manager) Read(ctx context.Context, p protocol.JobReadParams) (protocol.
 
 // resolveStreamOffset turns a caller offset into an absolute stream offset.
 // Negative offsets read the last -off bytes, advancing past any leading UTF-8
-// continuation bytes so output does not begin mid-rune.
+// continuation bytes so output does not begin mid-rune (including at a wrapped
+// ring boundary).
 func resolveStreamOffset(r *ring, off int64) int64 {
 	if off >= 0 {
 		return off
 	}
 	_, _, total, dropped := r.ReadAt(0, 0)
 	start := max(dropped, total+off)
-	if start > dropped && start < total {
+	if start > 0 && start < total {
 		peek, pstart, _, _ := r.ReadAt(start, 4)
 		start = pstart
 		for len(peek) > 0 && peek[0]&0xC0 == 0x80 {

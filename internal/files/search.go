@@ -10,9 +10,12 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/jtsang4/lanesh/internal/protocol"
@@ -134,7 +137,7 @@ func ParseGlobs(raw string) (GlobFilter, error) {
 				return f, fmt.Errorf("invalid glob %q: empty exclusion", raw)
 			}
 		}
-		if _, err := filepath.Match(pat, "x"); err != nil {
+		if _, err := path.Match(pat, "x"); err != nil {
 			return f, fmt.Errorf("invalid glob %q: %w", pat, err)
 		}
 		if neg {
@@ -211,15 +214,19 @@ func Grep(ctx context.Context, target string, p protocol.FileGrepParams) (protoc
 		return protocol.FileGrepResult{}, err
 	}
 
-	if rgPath, err := exec.LookPath("rg"); err == nil {
-		if res, ok, err := grepRipgrep(ctx, rgPath, target, info.IsDir(), p, globs, limit); ok {
-			return res, err
+	// Use ripgrep only for directory walks: for explicitly named single files,
+	// ripgrep ignores --max-filesize, binary skipping, and --glob filters.
+	if info.IsDir() {
+		if rgPath, err := exec.LookPath("rg"); err == nil {
+			if res, ok, err := grepRipgrep(ctx, rgPath, target, p, globs, limit); ok {
+				return res, err
+			}
 		}
 	}
 	return grepGo(ctx, target, info, re, globs, limit)
 }
 
-func grepRipgrep(ctx context.Context, rgPath, target string, isDir bool, p protocol.FileGrepParams, globs GlobFilter, limit int) (protocol.FileGrepResult, bool, error) {
+func grepRipgrep(ctx context.Context, rgPath, target string, p protocol.FileGrepParams, globs GlobFilter, limit int) (protocol.FileGrepResult, bool, error) {
 	rgCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -238,32 +245,32 @@ func grepRipgrep(ctx context.Context, rgPath, target string, isDir bool, p proto
 	} else {
 		args = append(args, "-s")
 	}
-	for dir := range SkipDirs {
-		args = append(args, "--glob", "!"+dir)
-	}
+	// Ripgrep evaluates --glob in order (last match wins), so positive includes
+	// must precede SkipDirs and explicit excludes.
 	for _, inc := range globs.includes {
 		args = append(args, "--glob", inc)
+	}
+	skipList := make([]string, 0, len(SkipDirs))
+	for dir := range SkipDirs {
+		skipList = append(skipList, dir)
+	}
+	sort.Strings(skipList)
+	for _, dir := range skipList {
+		args = append(args, "--glob", "!"+dir)
 	}
 	for _, ex := range globs.excludes {
 		args = append(args, "--glob", "!"+ex)
 	}
 
-	var dir, searchArg string
-	if isDir {
-		root, err := filepath.EvalSymlinks(target)
-		if err != nil {
-			root = target
-		}
-		dir = root
-		searchArg = "."
-	} else {
-		dir = filepath.Dir(target)
-		searchArg = filepath.Base(target)
+	root, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		root = target
 	}
-	args = append(args, "--", p.Pattern, searchArg)
+	args = append(args, "--", p.Pattern, ".")
 
 	cmd := exec.CommandContext(rgCtx, rgPath, args...) //nolint:gosec // Pattern and target are passed after "--".
-	cmd.Dir = dir
+	cmd.Dir = root
+	cmd.WaitDelay = 2 * time.Second
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return protocol.FileGrepResult{}, false, nil
@@ -278,7 +285,8 @@ func grepRipgrep(ctx context.Context, rgPath, target string, isDir bool, p proto
 	sc.Buffer(make([]byte, 64<<10), 4<<20)
 
 	type rgText struct {
-		Text string `json:"text"`
+		Text  string `json:"text"`
+		Bytes string `json:"bytes"`
 	}
 	type rgMsg struct {
 		Type string `json:"type"`
@@ -300,6 +308,11 @@ func grepRipgrep(ctx context.Context, rgPath, target string, isDir bool, p proto
 		}
 		switch msg.Type {
 		case "match":
+			// Skip non-UTF8 paths or lines (ripgrep encodes them as base64 in
+			// "bytes" instead of "text") to preserve parity with grepGo.
+			if msg.Data.Path.Bytes != "" || msg.Data.Lines.Bytes != "" {
+				continue
+			}
 			if len(res.Matches) >= limit {
 				res.Truncated = true
 				stoppedEarly = true
@@ -326,6 +339,17 @@ func grepRipgrep(ctx context.Context, rgPath, target string, isDir bool, p proto
 		if stoppedEarly {
 			break
 		}
+	}
+	scanErr := sc.Err()
+	if scanErr != nil && !stoppedEarly {
+		// Kill rg before Wait so a huge JSON line (bufio.ErrTooLong) cannot
+		// deadlock on an unread stdout pipe, then fall back cleanly to grepGo.
+		cancel()
+		_ = cmd.Wait()
+		if ctx.Err() != nil {
+			return protocol.FileGrepResult{}, true, ctx.Err()
+		}
+		return protocol.FileGrepResult{}, false, nil
 	}
 	waitErr := cmd.Wait()
 	if ctx.Err() != nil {
@@ -371,7 +395,7 @@ func grepGo(ctx context.Context, target string, info fs.FileInfo, re *regexp.Reg
 		if err != nil {
 			return nil
 		}
-		if bytes.IndexByte(data[:min(len(data), 8192)], 0) >= 0 || bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
+		if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
 			return nil
 		}
 		res.FilesSearched++
@@ -440,16 +464,16 @@ func grepGo(ctx context.Context, target string, info fs.FileInfo, re *regexp.Reg
 }
 
 func matchGlob(pattern, relSlash string) bool {
-	if ok, _ := filepath.Match(pattern, filepath.Base(relSlash)); ok {
+	if ok, _ := path.Match(pattern, path.Base(relSlash)); ok {
 		return true
 	}
-	ok, _ := filepath.Match(pattern, relSlash)
+	ok, _ := path.Match(pattern, relSlash)
 	return ok
 }
 
 func matchAnySegment(pattern, relSlash string) bool {
 	for _, seg := range strings.Split(relSlash, "/") {
-		if ok, _ := filepath.Match(pattern, seg); ok {
+		if ok, _ := path.Match(pattern, seg); ok {
 			return true
 		}
 	}

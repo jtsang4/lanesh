@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jtsang4/lanesh/internal/protocol"
 )
@@ -348,12 +349,73 @@ func TestSplitStreamBudgetAndCJKTokenCap(t *testing.T) {
 	if ob != 3_250 || eb != 3_250 {
 		t.Fatalf("balanced: %d %d", ob, eb)
 	}
-	// Dense CJK text under 8,000 bytes (2,600 CJK chars = 7,800 B = 2,600 tokens)
-	// gets trimmed to stay within the token budget (2,400 tokens for 8,000 B).
-	cjk := newRing(1 << 20)
-	_, _ = cjk.Write([]byte(strings.Repeat("汉", 2600)))
-	out, _, trunc := inline(cjk, "job_cjk", "stdout", DefaultMaxOutput)
-	if !trunc || !strings.Contains(out, "bytes omitted") {
-		t.Fatalf("expected CJK token cap truncation, got len=%d trunc=%v", len(out), trunc)
+	// Dense CJK text both below and slightly above 8,000 bytes is consistently
+	// capped by the token budget (monotonic across the 8,000 B boundary).
+	for _, n := range []int{2600, 2750} {
+		cjk := newRing(1 << 20)
+		_, _ = cjk.Write([]byte(strings.Repeat("汉", n)))
+		out, _, trunc := inline(cjk, "job_cjk", "stdout", DefaultMaxOutput)
+		if !trunc || !strings.Contains(out, "bytes omitted") {
+			t.Fatalf("n=%d: expected CJK token cap truncation, got len=%d trunc=%v", n, len(out), trunc)
+		}
+	}
+}
+
+func TestReadNegativeOffsetWithMatch(t *testing.T) {
+	m := NewManager(Options{})
+
+	// 1. Pattern already present in the last |offset| bytes matches immediately.
+	cmd1 := "printf 'old_noise_line_000\\nREADY_NOW\\n'"
+	if runtime.GOOS == "windows" {
+		cmd1 = "Write-Output 'old_noise_line_000'; Write-Output 'READY_NOW'"
+	}
+	st1, err := m.Start(context.Background(), protocol.ExecParams{Command: cmd1, TimeoutMS: 10_000}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1, err := m.Read(context.Background(), protocol.JobReadParams{
+		JobID: st1.JobID, Stream: "stdout", Offset: -16, WaitMS: 2_000, Match: `READY_NOW`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r1.Matched || !strings.Contains(r1.Data, "READY_NOW") {
+		t.Fatalf("existing tail match = %+v", r1)
+	}
+
+	// 2. Pattern arrives during wait followed by > |offset| extra output:
+	// reading from watchOutOff preserves the matched line instead of skipping past it.
+	cmd2 := "echo boot; sleep 0.1; echo MATCH_ME; printf '%0120d\\n' 0; sleep 30"
+	if runtime.GOOS == "windows" {
+		cmd2 = "Write-Output 'boot'; Start-Sleep -Milliseconds 100; Write-Output 'MATCH_ME'; Write-Output ('0' * 120); Start-Sleep -Seconds 30"
+	}
+	st2, err := m.Start(context.Background(), protocol.ExecParams{Command: cmd2, Background: true}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.Kill(protocol.JobKillParams{JobID: st2.JobID}) })
+	r2, err := m.Read(context.Background(), protocol.JobReadParams{
+		JobID: st2.JobID, Stream: "stdout", Offset: -20, WaitMS: 10_000, Match: `MATCH_ME`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r2.Matched || !strings.Contains(r2.Data, "MATCH_ME") {
+		t.Fatalf("arriving match with trailing burst = %+v", r2)
+	}
+}
+
+func TestResolveStreamOffsetWrappedMidRune(t *testing.T) {
+	// Ring size 10 holding 3-byte runes ("汉" * 5 = 15 bytes): dropped=5,
+	// so byte 5 lands on a UTF-8 continuation byte (middle of the 2nd rune).
+	r := newRing(10)
+	_, _ = r.Write([]byte(strings.Repeat("汉", 5)))
+	off := resolveStreamOffset(r, -100)
+	data, _, _, dropped := r.ReadAt(off, 100)
+	if dropped == 0 || off <= dropped {
+		t.Fatalf("expected off > dropped (%d) to skip mid-rune bytes, got off=%d", dropped, off)
+	}
+	if !utf8.Valid(data) || !strings.HasPrefix(string(data), "汉") {
+		t.Fatalf("wrapped tail not on valid UTF-8 boundary: %q (%x)", data, data)
 	}
 }

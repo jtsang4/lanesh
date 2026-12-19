@@ -238,12 +238,41 @@ func TestListDirAndGrep(t *testing.T) {
 		t.Fatalf("cancelled grepGo err = %v", err)
 	}
 
-	// Grep on single file works too.
+	// Grep on single file works and enforces glob, binary, and size checks.
 	grFile, err := Grep(context.Background(), filepath.Join(dir, "README.md"), protocol.FileGrepParams{Pattern: "world"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(grFile.Matches) != 1 || grFile.Matches[0].Path != "README.md" || grFile.Matches[0].Line != 2 {
 		t.Fatalf("grep single file = %+v", grFile)
+	}
+	// Single-file glob mismatch returns 0 matches (parity between rg and Go).
+	grMiss, err := Grep(context.Background(), filepath.Join(dir, "README.md"), protocol.FileGrepParams{Pattern: "world", Glob: "*.go"})
+	if err != nil || len(grMiss.Matches) != 0 {
+		t.Fatalf("single file glob mismatch = %+v, %v", grMiss, err)
+	}
+	// Single-file binary target is skipped.
+	grBin, err := Grep(context.Background(), filepath.Join(dir, "bin.dat"), protocol.FileGrepParams{Pattern: "world"})
+	if err != nil || len(grBin.Matches) != 0 {
+		t.Fatalf("single binary file should skip: %+v, %v", grBin, err)
+	}
+	// Broad include glob "*" must NOT override SkipDirs (.git, node_modules).
+	grStar, err := Grep(context.Background(), dir, protocol.FileGrepParams{Pattern: "world", IgnoreCase: true, Glob: "*"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range grStar.Matches {
+		if strings.HasPrefix(m.Path, "node_modules/") || strings.HasPrefix(m.Path, ".git/") {
+			t.Fatalf("SkipDirs leaked under glob=*: %+v", m)
+		}
+	}
+	// Non-UTF8 file matches are skipped (never emitted with empty line text).
+	badUTF8 := filepath.Join(dir, "bad_utf8.txt")
+	if err := os.WriteFile(badUTF8, []byte("world \xff\xfe invalid\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	grUTF8, err := Grep(context.Background(), dir, protocol.FileGrepParams{Pattern: "world", Glob: "bad_utf8.txt"})
+	if err != nil || len(grUTF8.Matches) != 0 {
+		t.Fatalf("non-UTF8 file should be skipped, got %+v, %v", grUTF8, err)
 	}
 }

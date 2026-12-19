@@ -61,13 +61,35 @@ func (t *Tools) getProject(ctx context.Context, c caller, in GetProjectInput) (*
 	var out text
 	out.line("[lanesh] project %q (revision %d, updated %s by %s)", p.Name, p.Revision,
 		p.UpdatedAt.UTC().Format("2006-01-02 15:04 UTC"), t.backend.ActorName(ctx, c.laneID, p.UpdatedBy))
+
+	// Pre-render the active todos preview on the first page so the context slice
+	// budget accounts for it and default get_project stays under ~10 KB inline.
+	var todoSection text
 	if in.Offset <= 0 {
 		writeLocations(&out, t.backend.InspectLocations(ctx, c.laneID, p.Locations))
+		const projectTodoPreview = 10
+		if todos, total, err := t.backend.ListTodos(ctx, store.TodoFilter{
+			LaneID:    c.laneID,
+			ProjectID: p.ID,
+			Status:    store.TodoFilterActive,
+			Limit:     projectTodoPreview,
+		}); err == nil && total > 0 {
+			todoSection.line("Active todos (%d):", total)
+			for _, td := range todos {
+				todoSection.raw(t.formatTodoLine(ctx, c.laneID, td, false))
+			}
+			if total > len(todos) {
+				todoSection.line("… and %d more (call get_todo(project=%q)).", total-len(todos), p.Name)
+			}
+			todoSection.line("Read a todo with get_todo(id=%q) or add one with update_todo(project=%q, title=...).", fmt.Sprint(todos[0].Number), p.Name)
+		} else {
+			todoSection.line("Active todos: none (add one with update_todo(project=%q, title=...)).", p.Name)
+		}
 	}
 	if strings.TrimSpace(p.Context) == "" {
 		out.line("Context: empty. Add what an agent should know with update_project.")
 	} else {
-		budget := max(projectInlineBytes-out.b.Len(), 4096)
+		budget := max(projectInlineBytes-out.b.Len()-todoSection.b.Len()-160, 1024)
 		chunk, start, end := sliceText(p.Context, in.Offset, budget)
 		span := ""
 		if start > 0 || end < len(p.Context) {
@@ -82,25 +104,8 @@ func (t *Tools) getProject(ctx context.Context, c caller, in GetProjectInput) (*
 			out.line("[lanesh] context continues: %d more bytes; read on with get_project(project=%q, offset=%d)", len(p.Context)-end, p.Name, end)
 		}
 	}
-	if in.Offset <= 0 {
-		const projectTodoPreview = 10
-		if todos, total, err := t.backend.ListTodos(ctx, store.TodoFilter{
-			LaneID:    c.laneID,
-			ProjectID: p.ID,
-			Status:    store.TodoFilterActive,
-			Limit:     projectTodoPreview,
-		}); err == nil && total > 0 {
-			out.line("Active todos (%d):", total)
-			for _, td := range todos {
-				out.raw(t.formatTodoLine(ctx, c.laneID, td, false))
-			}
-			if total > len(todos) {
-				out.line("… and %d more (call get_todo(project=%q)).", total-len(todos), p.Name)
-			}
-			out.line("Read a todo with get_todo(id=%q) or add one with update_todo(project=%q, title=...).", fmt.Sprint(todos[0].Number), p.Name)
-		} else {
-			out.line("Active todos: none (add one with update_todo(project=%q, title=...)).", p.Name)
-		}
+	if todoSection.b.Len() > 0 {
+		out.b.WriteString(todoSection.b.String())
 	}
 	out.line("Change project with update_project (old_text/new_text, edits, or context with revision %d).", p.Revision)
 	return &out, nil

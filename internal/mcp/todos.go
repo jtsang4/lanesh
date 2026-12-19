@@ -30,7 +30,7 @@ type Todos interface {
 type GetTodoInput struct {
 	ID      string `json:"id,omitempty" jsonschema:"number (e.g. 12) or id; omit to list"`
 	Section string `json:"section,omitempty" jsonschema:"with id: all|body|notes|meta"`
-	Offset  int    `json:"offset,omitempty" jsonschema:"with id: body offset or note idx (<0: tail)"`
+	Offset  int    `json:"offset,omitempty" jsonschema:"with id: body offset or note idx (<0: tail notes)"`
 	Project string `json:"project,omitempty" jsonschema:"project name or \"none\""`
 	Status  string `json:"status,omitempty" jsonschema:"active (default)|open|in_progress|blocked|done|canceled|closed|all"`
 	Tag     string `json:"tag,omitempty" jsonschema:"filter by tag"`
@@ -119,7 +119,11 @@ func (t *Tools) showTodo(ctx context.Context, c caller, ref string, in GetTodoIn
 			out.line("Read notes with get_todo(id=%q, section=\"notes\").", numStr)
 		}
 	case "body":
-		t.writeTodoBody(&out, td.Body, numStr, in.Offset, cmp.Or(in.Limit, fileReadBudget))
+		bodyLimit := in.Limit
+		if bodyLimit <= 0 {
+			bodyLimit = fileReadBudget
+		}
+		t.writeTodoBody(&out, td.Body, numStr, in.Offset, bodyLimit)
 	case "notes":
 		t.writeTodoNotesRange(ctx, &out, c.laneID, numStr, notes, in.Offset, in.Limit)
 	default: // "all"
@@ -182,12 +186,15 @@ func (t *Tools) writeTodoNotesRange(ctx context.Context, out *text, laneID, numS
 	budget := max(todoInlineBytes-out.b.Len()-250, 2048)
 	end := start
 	used := 0
+	usedTok := out.tokens() + 100
 	for end < start+maxCount {
 		cost := len(rendered[end]) + 1
-		if end > start && (used+cost > budget || out.tokens()+estimateTokens(rendered[end]) > resultBudget) {
+		tCost := estimateTokens(rendered[end])
+		if end > start && (used+cost > budget || usedTok+tCost > resultBudget) {
 			break
 		}
 		used += cost
+		usedTok += tCost
 		end++
 	}
 	out.line("Notes (%d-%d of %d):", start+1, end, len(notes))
@@ -248,7 +255,7 @@ func (t *Tools) writeTodoAll(ctx context.Context, out *text, laneID, numStr, bod
 	if start == len(rendered) {
 		last := rendered[len(rendered)-1]
 		clipped, _, _ := sliceText(last, 0, max(remBytes, 1200))
-		out.raw(clipped + "…")
+		out.raw(strings.TrimRight(clipped, "\r\n") + "…")
 		out.line("[lanesh] latest note truncated (%d notes total); read with get_todo(id=%q, section=\"notes\", offset=-1)", len(notes), numStr)
 		return
 	}

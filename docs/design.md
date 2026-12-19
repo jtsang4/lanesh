@@ -200,7 +200,7 @@ allow_exec = true      # 是否开放执行与通用文件操作（exec、read_f
 - `exec` 在 `timeout_ms`（等待时长，默认 30 秒，可调）内结束时，直接返回退出码和输出；超时仍未结束时，返回 `status: running` 和 `job_id`，任务转入后台继续运行。
 - `background: true` 时立即返回 `job_id`。
 - 输出写入每个任务独立的环形缓冲（stdout 和 stderr 分开，默认上限各 16MB），超出部分丢弃最早的内容并标记。任务结束后保留一段时间（默认 1 小时）供读取。
-- 返回给 Agent 的输出有内联上限（stdout 与 stderr 合并默认 6,500 字节且受宽字符 token 预算约束，保留头部和尾部，避开主流客户端约 10 KB 落盘线导致的双重截断），省略处写明省略了多少字节、用哪个 `offset` 通过 `job_read` 读取。`job_read` 每次默认读 20KB，支持 `stream: "both"` 同次读取双流、`wait_until: "output" | "idle" | "exit"`（含 300ms 聚包窗口）及 `match` 正则唤醒，`wait_ms` 上限 60 秒以安全低于反向代理超时。
+- 返回给 Agent 的输出有内联上限（stdout 与 stderr 合并默认 8,000 字节且受宽字符 token 预算约束，按换行符边界保留头部和尾部，避开主流客户端约 10 KB 落盘线导致的双重截断；省略量小于 256 字节时不截断），省略处写明省略字节区间、已展示尾部区间以及可直接执行的 `job_read` 参数。`job_read` 每次默认读 8KB（CLI 默认 20KB），支持 `stream: "both"` 同次读取双流、负 `offset` 读流末尾、`wait_until: "output" | "idle" | "exit"`（含 300ms 聚包窗口）及 `match` 正则唤醒，`wait_ms` 上限 60 秒以安全低于反向代理超时。
 - 任务记录发起它的 access key（`owner`）。`job_list` 默认只列出当前 access key 正在运行的任务（按需传 `include_finished` / `limit` / `all` 查看历史或其他 key 的任务），命令摘要折叠为单行。
 - 任务按 Lane 隔离：一个 Lane 发起的任务，只能在同一个 Lane 里读取、写入和终止。
 - 前台执行（未设置 `background`）在写完可选的 `stdin` 后立即关闭标准输入，避免命令等待输入而挂起；`background: true` 时保持标准输入打开，供控制协议 `job.write` 与消费侧 CLI `lanesh jobs write` 使用。
@@ -333,7 +333,7 @@ Server ──transfer.receive(ticket)─▶ B ◀──GET /transfers/{id}/downl
 - 端点：`https://<server>/lanes/{lane}/mcp`，使用 Streamable HTTP 传输。
 - 鉴权：`Authorization: Bearer <access key>`，或者在不支持 header 的客户端中使用 `?key=`。
 - 可选标识本机：`X-Lanesh-Machine: <machine>` 或 `?machine=<machine>`。如果 Agent 所在的机器本身也在 Lane 中，`list_machines` 会把它标记为 `(you)`，帮助 Agent 区分本地和远程。
-- SSE 心跳：客户端用 GET 打开的独立事件流平时几乎没有消息，前置代理会按空闲超时把它断开（Cloudflare 约 100 秒）。部分客户端（例如使用官方 Go SDK 的 Antigravity）在事件流连续 5 次重连都没有收到新事件后，会放弃整个会话，之后所有工具调用都会失败。因此，响应以 200 和 `text/event-stream` 开始之后，Server 每 25 秒在流里写一行 SSE 注释 `: keepalive`，与守护进程心跳的间隔相同（§6.4）。客户端会忽略注释行。心跳和事件写入共用一把锁，不会把一个事件拆开；在 SDK 写出响应头之前不发送心跳，因此不会影响它选择的状态码。没有使用 SDK 的 `KeepAlive`：它发送的是需要客户端应答的 JSON-RPC ping，不应答的客户端会被关闭会话；Server 也没有配置事件存储，ping 事件不带 ID，同样不能让客户端的重连计数归零。心跳只能防止空闲断开，事件流因为网络中断等其他原因断开时，仍然会计入客户端的重连次数。
+- SSE 心跳：客户端用 GET 打开的独立事件流平时几乎没有消息，前置代理会按空闲超时把它断开（Cloudflare 约 100 秒）。部分客户端（例如使用官方 Go SDK 的 Antigravity）在事件流连续 5 次重连都没有收到新事件后，会放弃整个会话，之后所有工具调用都会失败。因此，响应以 200 和 `text/event-stream` 开始之后，Server 每 20 秒在流里写一行 SSE 注释 `: keepalive`，与守护进程心跳的间隔相同（§6.4）。客户端会忽略注释行。心跳和事件写入共用一把锁，不会把一个事件拆开；在 SDK 写出响应头之前不发送心跳，因此不会影响它选择的状态码。没有使用 SDK 的 `KeepAlive`：它发送的是需要客户端应答的 JSON-RPC ping，不应答的客户端会被关闭会话；Server 也没有配置事件存储，ping 事件不带 ID，同样不能让客户端的重连计数归零。心跳只能防止空闲断开，事件流因为网络中断等其他原因断开时，仍然会计入客户端的重连次数。
 
 Claude Code 配置示例：
 
@@ -433,13 +433,13 @@ Web UI 会为常见客户端生成可以直接复制的配置。
 
 - 在两台机器之间传输文件或目录，见 §7。返回文件数、字节数和已校验的 `sha256`；无需简报令牌。
 
-**`get_project(project?)`**、**`update_project(project, ...)`**、**`get_todo(id?, ...)`**、**`update_todo(id?, ...)`**
+**`get_project(project?, offset?)`**、**`update_project(project, ...)`**、**`get_todo(id?, ...)`**、**`update_todo(id?, ...)`**
 
 项目与待办工具，见 §8.5 与 §8.6。
 
 **与旧版本守护进程的兼容**
 
-新版本守护进程方法（如 `file.edit`、`file.list`、`file.grep`）与按 `hello.features` 协商的能力（如 `file.lines`、`job.read.wait`）需要对应版本的守护进程。守护进程会自动升级到 Server 的版本；升级完成之前，调用旧守护进程不支持的能力时，返回"这台机器的 Lanesh 版本较旧，会自动升级，请稍后重试"。
+新版本守护进程方法（如 `file.edit`、`file.list`、`file.grep`）与按 `hello.features` 协商的能力（如 `file.lines`、`job.read.wait`、`job.read.tail`）需要对应版本的守护进程。守护进程会自动升级到 Server 的版本；升级完成之前，调用旧守护进程不支持的能力时，返回"这台机器的 Lanesh 版本较旧，会自动升级，请稍后重试"。
 
 ### 8.4 简报令牌（describe gating）
 
