@@ -2,10 +2,6 @@
 // Placeholders use {name}. Plural pairs end in `.one` / `.other` and are read with `tn()`.
 
 export const en = {
-	'app.name': 'Lanesh',
-	'app.tagline':
-		'Connect all your machines for AI agents — with shared skills, shells, files, and projects.',
-
 	'common.cancel': 'Cancel',
 	'common.save': 'Save',
 	'common.saving': 'Saving…',
@@ -17,8 +13,6 @@ export const en = {
 	'common.copied': 'Copied',
 	'common.copyFailed': 'Could not copy to the clipboard',
 	'common.retry': 'Try again',
-	'common.refresh': 'Refresh',
-	'common.loading': 'Loading…',
 	'common.rename': 'Rename',
 	'common.remove': 'Remove',
 	'common.delete': 'Delete',
@@ -26,21 +20,15 @@ export const en = {
 	'common.yes': 'Yes',
 	'common.no': 'No',
 	'common.never': 'Never',
-	'common.none': 'None',
-	'common.all': 'All',
 	'common.name': 'Name',
-	'common.id': 'ID',
 	'common.open': 'Open',
-	'common.actions': 'Actions',
 	'common.more': 'More actions',
-	'common.back': 'Back',
 	'common.search': 'Search',
 	'common.unknown': 'Unknown',
 	'common.online': 'Online',
 	'common.offline': 'Offline',
 	'common.error': 'Something went wrong',
 	'common.networkError': 'Cannot reach the Lanesh server. Check that it is running.',
-	'common.notFound': 'Not found',
 	'common.bytes': '{n} B',
 	'pager.label': 'Pages',
 	'pager.range': '{from}–{to} of {total}',
@@ -151,16 +139,13 @@ export const en = {
 	'machine.policy': 'Policy',
 	'machine.connection': 'Connection',
 	'machine.os': 'System',
-	'machine.arch': 'Architecture',
 	'machine.hostname': 'Hostname',
 	'machine.user': 'User',
 	'machine.home': 'Home',
 	'machine.shell': 'Default shell',
 	'machine.shells': 'Shells',
-	'machine.version': 'Lanesh version',
 	'machine.exposeSkills': 'Shares skills',
 	'machine.allowExec': 'Allows exec and files',
-	'machine.connectedAt': 'Connected',
 	'machine.lastSeen': 'Last seen',
 	'machine.joinedAt': 'Joined',
 	'machine.machineId': 'Machine ID',
@@ -176,9 +161,6 @@ export const en = {
 	'machine.selectSkill': 'Select a skill to view its SKILL.md and files.',
 
 	'skill.files': 'Files',
-	'skill.source': 'Source',
-	'skill.path': 'Path',
-	'skill.hash': 'Hash',
 	'skill.rendered': 'Preview',
 	'skill.raw': 'Source',
 	'skill.viewMode': 'View mode',
@@ -187,7 +169,6 @@ export const en = {
 	'skill.empty': 'This file is empty.',
 	'skill.offline': 'The machine is offline. File contents need it online.',
 	'skill.loadError': 'Could not load this file.',
-	'skill.untrusted': 'Content comes from the machine and is shown sanitized.',
 	'skill.lines.one': '{n} line',
 	'skill.lines.other': '{n} lines',
 	'skill.onMachines': 'On',
@@ -199,7 +180,6 @@ export const en = {
 	'skills.differ.other': '{n} differ between machines',
 	'skills.differs': 'Differs',
 	'skills.differsHint': 'Machines have different contents for this skill',
-	'skills.identical': 'Identical on all machines',
 	'skills.emptyTitle': 'No skills yet',
 	'skills.emptyBody':
 		'Skills appear here once machines that share their global skills join the lane.',
@@ -221,9 +201,6 @@ export const en = {
 	'keys.status.active': 'Active',
 	'keys.status.expired': 'Expired',
 	'keys.status.revoked': 'Revoked',
-	'keys.revokedOn': 'Revoked {time}',
-	'keys.expiredOn': 'Expired {time}',
-	'keys.expiresIn': 'Expires {time}',
 	'keys.neverUsed': 'Never used',
 	'keys.empty.join': 'No join keys. Create one to add a machine.',
 	'keys.empty.access': 'No access keys. Create one to connect an agent.',
@@ -320,7 +297,6 @@ export const en = {
 	'activity.overwrite': 'overwrite',
 	'activity.signal': 'signal {signal}',
 	'activity.closeStdin': 'closed stdin',
-	'activity.machineRemoved': 'removed machine',
 	'activity.live': 'Live',
 	'activity.liveHint': 'New entries appear automatically',
 
@@ -337,7 +313,6 @@ export const en = {
 	'action.machine.join': 'Machine joined',
 	'action.machine.leave': 'Machine left',
 	'action.machine.remove': 'Machine removed',
-	'projects.title': 'Projects',
 	'projects.desc':
 		'A project says where some work lives and what an agent should know about it. Tell an agent which project to use; it reads the context with `get_project`.',
 	'projects.new': 'New project',
@@ -364,7 +339,6 @@ export const en = {
 	'project.locations': 'Locations',
 	'project.locationsDesc':
 		'Where the project lives: entry points for agents, not a limit on where they work. Checked on each machine when you open the project.',
-	'project.addLocation': 'Add location',
 	'project.add': 'Add',
 	'project.machine': 'Machine',
 	'project.path': 'Path',
@@ -376,7 +350,6 @@ export const en = {
 	'project.loc.exists': 'Exists',
 	'project.loc.worktree': 'worktree',
 	'project.loc.removed': 'Machine removed from the lane',
-	'project.loc.checking': 'Checking…',
 	'project.loc.agentFilesHint': 'Agents are told to read these files before working here',
 	'project.context': 'Context',
 	'project.contextDesc':
@@ -410,10 +383,7 @@ export const en = {
 	'project.tabs.todos': 'Todos',
 	'projects.todosCount.one': '{n} todo',
 	'projects.todosCount.other': '{n} todos',
-	'projects.todosActive': '{n} in progress',
-	'projects.todosBlocked': '{n} blocked',
 
-	'todos.title': 'Todos',
 	'todos.desc':
 		'Capture future work, refine specs with agents, and pick them up across sessions with `get_todo` and `update_todo`.',
 	'todos.projectDesc':
@@ -426,7 +396,6 @@ export const en = {
 	'todos.filter.in_progress': 'In progress',
 	'todos.filter.blocked': 'Blocked',
 	'todos.filter.done': 'Done',
-	'todos.filter.canceled': 'Canceled',
 	'todos.filter.all': 'All',
 	'todos.filter.statusLabel': 'Filter by status',
 	'todos.filter.allProjects': 'All projects',
@@ -545,7 +514,6 @@ export const en = {
 	'instance.machines': 'Machines',
 	'instance.online': 'Online connections',
 	'instance.server': 'Server',
-	'instance.usage': 'Usage',
 	'instance.warnTitle': 'Public URL is not configured',
 	'instance.warnBody':
 		'Install commands and MCP configs use the address of this browser ({origin}). Set `LANESH_PUBLIC_URL` to the address machines and agents use to reach this server, then restart it.',

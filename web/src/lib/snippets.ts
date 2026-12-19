@@ -1,9 +1,9 @@
 // Ready-to-paste commands and configs. Tokens fall back to visible placeholders.
 
-export const JOIN_PLACEHOLDER = '<join-key>';
-export const ACCESS_PLACEHOLDER = '<access-key>';
+const JOIN_PLACEHOLDER = '<join-key>';
+const ACCESS_PLACEHOLDER = '<access-key>';
 
-export function laneUrl(base: string, laneId: string) {
+function laneUrl(base: string, laneId: string) {
 	return `${base}/lanes/${laneId}`;
 }
 
@@ -31,7 +31,7 @@ export function installSnippets(base: string, laneId: string, key = JOIN_PLACEHO
 
 // The Codex section of ~/.codex/config.toml. The key is written into the
 // header directly, and Lanesh tools run without asking for approval each time.
-export function codexConfig(url: string, key = ACCESS_PLACEHOLDER) {
+function codexConfig(url: string, key = ACCESS_PLACEHOLDER) {
 	return [
 		'# ~/.codex/config.toml',
 		'[mcp_servers.lanesh]',

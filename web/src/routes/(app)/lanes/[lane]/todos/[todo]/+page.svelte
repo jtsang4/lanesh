@@ -4,13 +4,13 @@
 	import { ApiError, api } from '#lib/api.ts';
 	import { copyText } from '#lib/clipboard.ts';
 	import Badge from '#lib/components/Badge.svelte';
-	import Callout from '#lib/components/Callout.svelte';
 	import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
 	import Dialog from '#lib/components/Dialog.svelte';
 	import EmptyState from '#lib/components/EmptyState.svelte';
 	import ErrorState from '#lib/components/ErrorState.svelte';
 	import Icon from '#lib/components/Icon.svelte';
 	import Markdown from '#lib/components/Markdown.svelte';
+	import MarkdownEditor from '#lib/components/MarkdownEditor.svelte';
 	import Menu, { type MenuItem } from '#lib/components/Menu.svelte';
 	import PageHeader from '#lib/components/PageHeader.svelte';
 	import RelTime from '#lib/components/RelTime.svelte';
@@ -60,7 +60,6 @@
 	let viewOpen = $state(false);
 
 	const notFound = $derived(error instanceof ApiError && error.status === 404);
-	const draftSize = $derived(new TextEncoder().encode(draft).length);
 	const todoLinkBase = $derived(
 		resolve('/(app)/lanes/[lane]/todos', { lane: params.lane }).replace(/\/$/, '') + '/'
 	);
@@ -165,7 +164,7 @@
 
 	async function saveBody(base = editBase) {
 		if (!todo) return;
-		if (draftSize > MAX_BODY) {
+		if (new TextEncoder().encode(draft).length > MAX_BODY) {
 			saveError = t('todo.bodyTooLong', { limit: bytes(MAX_BODY) });
 			return;
 		}
@@ -204,13 +203,6 @@
 		stale = null;
 		editing = false;
 		void loadRevisions();
-	}
-
-	function onEditorKey(e: KeyboardEvent) {
-		if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-			e.preventDefault();
-			void saveBody();
-		}
 	}
 
 	async function toggleTask(offset: number) {
@@ -505,62 +497,21 @@
 				</div>
 
 				{#if editing}
-					{#if stale}
-						<Callout tone="warn">
-							<p>
-								{t('project.stale', { who: stale.updated_by_name, n: stale.revision })}
-							</p>
-							<div class="stale-actions">
-								<button type="button" class="btn btn-sm" onclick={useLatest}>
-									{t('project.useLatest')}
-								</button>
-								<button
-									type="button"
-									class="btn btn-sm"
-									disabled={saving}
-									onclick={() => {
-										editBase = stale?.revision ?? editBase;
-										void saveBody();
-									}}
-								>
-									{t('project.saveAnyway')}
-								</button>
-							</div>
-						</Callout>
-					{/if}
-					<div class="editor card">
-						<!-- svelte-ignore a11y_autofocus -->
-						<textarea
-							class="mono"
-							bind:value={draft}
-							onkeydown={onEditorKey}
-							spellcheck="false"
-							aria-label={t('todo.body')}
-							autofocus></textarea>
-						<div class="editor-bar">
-							<span class={['size tnum', draftSize > MAX_BODY && 'over']}>
-								Markdown · {t('project.contextSize', {
-									size: bytes(draftSize),
-									limit: bytes(MAX_BODY)
-								})}
-							</span>
-							{#if saveError}<span class="error-text">{saveError}</span>{/if}
-							<div class="editor-actions">
-								<button type="button" class="btn" onclick={() => (editing = false)}>
-									{t('common.cancel')}
-								</button>
-								<button
-									type="button"
-									class="btn btn-primary"
-									disabled={saving}
-									title="⌘/Ctrl + Enter"
-									onclick={() => saveBody()}
-								>
-									{saving ? t('common.saving') : t('common.save')}
-								</button>
-							</div>
-						</div>
-					</div>
+					<MarkdownEditor
+						bind:value={draft}
+						maxBytes={MAX_BODY}
+						ariaLabel={t('todo.body')}
+						{saving}
+						error={saveError}
+						{stale}
+						onsave={() => void saveBody()}
+						oncancel={() => (editing = false)}
+						onuseLatest={useLatest}
+						onsaveAnyway={() => {
+							editBase = stale?.revision ?? editBase;
+							void saveBody();
+						}}
+					/>
 				{:else if !todo}
 					<div class="card doc">
 						{#each [75, 92, 62] as w (w)}
@@ -900,55 +851,10 @@
 	.doc.empty {
 		justify-items: start;
 	}
-	.editor {
-		display: grid;
-		overflow: hidden;
-	}
-	.editor textarea {
-		min-height: 320px;
-		field-sizing: content;
-		max-height: 70vh;
-		padding: 16px 18px;
-		border: 0;
-		resize: vertical;
-		background: transparent;
-		color: var(--fg);
-		font-size: var(--text-sm);
-		line-height: 1.65;
-	}
-	.editor textarea:focus {
-		outline: none;
-	}
-	.editor:focus-within,
 	.note-composer:focus-within {
 		box-shadow:
 			0 0 0 1px var(--border-strong),
 			0 0 0 3px var(--focus-ring, transparent);
-	}
-	.editor-bar {
-		display: flex;
-		align-items: center;
-		gap: 12px;
-		padding: 10px 12px 10px 18px;
-		border-top: 1px solid var(--border);
-		background: var(--surface-2);
-	}
-	.size {
-		font-size: var(--text-xs);
-		color: var(--fg-3);
-	}
-	.size.over {
-		color: var(--red);
-	}
-	.editor-actions {
-		margin-left: auto;
-		display: flex;
-		gap: 8px;
-	}
-	.stale-actions {
-		display: flex;
-		gap: 8px;
-		margin-top: 8px;
 	}
 	.notes-list {
 		display: grid;

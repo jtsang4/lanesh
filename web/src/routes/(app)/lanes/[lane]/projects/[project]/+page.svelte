@@ -4,13 +4,13 @@
 	import { page } from '$app/state';
 	import { ApiError, api } from '#lib/api.ts';
 	import Badge from '#lib/components/Badge.svelte';
-	import Callout from '#lib/components/Callout.svelte';
 	import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
 	import Dialog from '#lib/components/Dialog.svelte';
 	import EmptyState from '#lib/components/EmptyState.svelte';
 	import ErrorState from '#lib/components/ErrorState.svelte';
 	import Icon from '#lib/components/Icon.svelte';
 	import Markdown from '#lib/components/Markdown.svelte';
+	import MarkdownEditor from '#lib/components/MarkdownEditor.svelte';
 	import PageHeader from '#lib/components/PageHeader.svelte';
 	import RelTime from '#lib/components/RelTime.svelte';
 	import RenameDialog from '#lib/components/RenameDialog.svelte';
@@ -54,7 +54,6 @@
 	let viewOpen = $state(false);
 
 	const notFound = $derived(error instanceof ApiError && error.status === 404);
-	const draftSize = $derived(new TextEncoder().encode(draft).length);
 	const activeTab = $derived<'overview' | 'todos'>(
 		page.url.searchParams.get('tab') === 'todos' ? 'todos' : 'overview'
 	);
@@ -136,7 +135,7 @@
 
 	async function save(base = editBase) {
 		if (!project) return;
-		if (draftSize > MAX_CONTEXT) {
+		if (new TextEncoder().encode(draft).length > MAX_CONTEXT) {
 			saveError = t('project.contextTooLong', { limit: bytes(MAX_CONTEXT) });
 			return;
 		}
@@ -175,13 +174,6 @@
 		stale = null;
 		editing = false;
 		void loadRevisions();
-	}
-
-	function onEditorKey(e: KeyboardEvent) {
-		if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-			e.preventDefault();
-			void save();
-		}
 	}
 
 	const plain = (locs: ProjectLocation[]) =>
@@ -467,62 +459,21 @@
 				</div>
 
 				{#if editing}
-					{#if stale}
-						<Callout tone="warn">
-							<p>
-								{t('project.stale', { who: stale.updated_by_name, n: stale.revision })}
-							</p>
-							<div class="stale-actions">
-								<button type="button" class="btn btn-sm" onclick={useLatest}>
-									{t('project.useLatest')}
-								</button>
-								<button
-									type="button"
-									class="btn btn-sm"
-									disabled={saving}
-									onclick={() => {
-										editBase = stale?.revision ?? editBase;
-										void save();
-									}}
-								>
-									{t('project.saveAnyway')}
-								</button>
-							</div>
-						</Callout>
-					{/if}
-					<div class="editor card">
-						<!-- svelte-ignore a11y_autofocus -->
-						<textarea
-							class="mono"
-							bind:value={draft}
-							onkeydown={onEditorKey}
-							spellcheck="false"
-							aria-label={t('project.context')}
-							autofocus></textarea>
-						<div class="editor-bar">
-							<span class={['size tnum', draftSize > MAX_CONTEXT && 'over']}>
-								Markdown · {t('project.contextSize', {
-									size: bytes(draftSize),
-									limit: bytes(MAX_CONTEXT)
-								})}
-							</span>
-							{#if saveError}<span class="error-text">{saveError}</span>{/if}
-							<div class="editor-actions">
-								<button type="button" class="btn" onclick={() => (editing = false)}>
-									{t('common.cancel')}
-								</button>
-								<button
-									type="button"
-									class="btn btn-primary"
-									disabled={saving}
-									title="⌘/Ctrl + Enter"
-									onclick={() => save()}
-								>
-									{saving ? t('common.saving') : t('common.save')}
-								</button>
-							</div>
-						</div>
-					</div>
+					<MarkdownEditor
+						bind:value={draft}
+						maxBytes={MAX_CONTEXT}
+						ariaLabel={t('project.context')}
+						{saving}
+						error={saveError}
+						{stale}
+						onsave={() => void save()}
+						oncancel={() => (editing = false)}
+						onuseLatest={useLatest}
+						onsaveAnyway={() => {
+							editBase = stale?.revision ?? editBase;
+							void save();
+						}}
+					/>
 				{:else if !project}
 					<div class="card doc">
 						{#each [70, 90, 60, 80] as w (w)}<span
@@ -807,55 +758,6 @@
 	}
 	.doc.empty {
 		justify-items: start;
-	}
-	.editor {
-		display: grid;
-		overflow: hidden;
-	}
-	.editor textarea {
-		min-height: 420px;
-		field-sizing: content;
-		max-height: 75vh;
-		padding: 18px 20px;
-		border: 0;
-		resize: vertical;
-		background: transparent;
-		color: var(--fg);
-		font-size: var(--text-sm);
-		line-height: 1.65;
-	}
-	.editor textarea:focus {
-		outline: none;
-	}
-	.editor:focus-within {
-		box-shadow:
-			0 0 0 1px var(--border-strong),
-			0 0 0 3px var(--focus-ring, transparent);
-	}
-	.editor-bar {
-		display: flex;
-		align-items: center;
-		gap: 12px;
-		padding: 10px 12px 10px 20px;
-		border-top: 1px solid var(--border);
-		background: var(--surface-2);
-	}
-	.size {
-		font-size: var(--text-xs);
-		color: var(--fg-3);
-	}
-	.size.over {
-		color: var(--red);
-	}
-	.editor-actions {
-		margin-left: auto;
-		display: flex;
-		gap: 8px;
-	}
-	.stale-actions {
-		display: flex;
-		gap: 8px;
-		margin-top: 8px;
 	}
 	.history .section-title {
 		display: flex;

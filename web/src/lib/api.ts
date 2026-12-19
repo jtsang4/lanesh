@@ -53,15 +53,13 @@ export interface Page<T> {
 	items: T[];
 	/** Items matching the query across all pages. */
 	total: number;
-	headers: Headers;
 }
 
 async function requestPage<T>(path: string, query: Record<string, unknown>): Promise<Page<T>> {
 	const res = await send('GET', path + queryString(query));
 	return {
 		items: (await res.json()) as T[],
-		total: Number(res.headers.get('X-Total-Count') ?? 0),
-		headers: res.headers
+		total: Number(res.headers.get('X-Total-Count') ?? 0)
 	};
 }
 

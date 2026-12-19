@@ -169,6 +169,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm run lint
       - run: pnpm run check
+      - run: pnpm run test
       - run: pnpm run build
 
   npm-launcher:
@@ -234,9 +235,10 @@ jobs:
             [ "$status" = healthy ] && break
             sleep 2
           done
-          docker inspect -f '{{.State.Health.Status}}' lanesh | grep -qx healthy
+          test "$(docker inspect -f '{{.State.Health.Status}}' lanesh)" = healthy
           curl -fsS http://127.0.0.1:8080/healthz
-          curl -fsS http://127.0.0.1:8080/ | grep -qi '<!doctype html>'
+          html=$(curl -fsS http://127.0.0.1:8080/)
+          grep -qi '<!doctype html>' <<< "$html"
           owner=$(docker run --rm -v lanesh-data:/data busybox stat -c '%u' /data)
           test "$owner" = 65532 || { echo "/data is owned by uid $owner, want 65532"; exit 1; }
       - name: Container logs
