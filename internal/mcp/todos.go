@@ -202,10 +202,10 @@ func (t *Tools) writeTodoNotesRange(ctx context.Context, out *text, laneID, numS
 		out.raw(line)
 	}
 	if start > 0 {
-		out.line("[lanesh] %d earlier notes before index %d; read with get_todo(id=%q, section=\"notes\", offset=0)", start, start, numStr)
+		out.line("[lanesh] %s before index %d; read with get_todo(id=%q, section=\"notes\", offset=0)", plural(start, "earlier note", "earlier notes"), start, numStr)
 	}
 	if end < len(notes) {
-		out.line("[lanesh] %d more notes; continue with get_todo(id=%q, section=\"notes\", offset=%d)", len(notes)-end, numStr, end)
+		out.line("[lanesh] %s; continue with get_todo(id=%q, section=\"notes\", offset=%d)", plural(len(notes)-end, "more note", "more notes"), numStr, end)
 	}
 }
 

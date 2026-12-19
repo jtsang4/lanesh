@@ -86,7 +86,7 @@ func (s *Server) requireAdmin(next http.Handler) http.Handler {
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(v); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(v); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body: %v", err)
 		return false
 	}

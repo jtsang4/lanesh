@@ -231,7 +231,9 @@ func grepRipgrep(ctx context.Context, rgPath, target string, p protocol.FileGrep
 	defer cancel()
 
 	args := []string{
+		"--no-config",
 		"--json",
+		"--crlf",
 		"--no-messages",
 		"--hidden",
 		"--no-ignore-parent",

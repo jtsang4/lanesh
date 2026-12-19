@@ -10,6 +10,7 @@ import (
 	"image/color"
 	"image/png"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -908,7 +909,16 @@ func TestMethodTimeoutClamping(t *testing.T) {
 	if got := s.methodTimeout(protocol.MethodJobRead, protocol.JobReadParams{WaitMS: 999_999_999}); got != runner.MaxReadWait+margin {
 		t.Fatalf("job_read huge wait_ms = %v, want %v", got, runner.MaxReadWait+margin)
 	}
+	if got := s.methodTimeout(protocol.MethodExecStart, protocol.ExecParams{TimeoutMS: math.MaxInt}); got != runner.MaxWait+margin {
+		t.Fatalf("exec MaxInt timeout_ms = %v, want %v", got, runner.MaxWait+margin)
+	}
+	if got := s.methodTimeout(protocol.MethodJobRead, protocol.JobReadParams{WaitMS: math.MaxInt}); got != runner.MaxReadWait+margin {
+		t.Fatalf("job_read MaxInt wait_ms = %v, want %v", got, runner.MaxReadWait+margin)
+	}
 	if got := s.methodTimeout(protocol.MethodJobRead, protocol.JobReadParams{WaitMS: -5000}); got != 20*time.Second {
 		t.Fatalf("job_read negative wait_ms = %v, want 20s", got)
+	}
+	if !protocol.UsesMultiGlob("*.go,!*vendor*") || !protocol.UsesMultiGlob(" !*_test.go") || protocol.UsesMultiGlob("*.go") {
+		t.Fatal("UsesMultiGlob classification mismatch")
 	}
 }

@@ -525,11 +525,15 @@ func (t *Tools) jobRead(ctx context.Context, c caller, in JobReadInput) (*text, 
 			res.JobID, m.Name, state, matched,
 			res.Offset, res.NextOffset, res.Total,
 			res.StderrOffset, res.StderrNextOffset, res.StderrTotal)
+		effErrOff := in.StderrOffset
+		if in.Offset < 0 && in.StderrOffset == 0 {
+			effErrOff = in.Offset
+		}
 		if in.Offset >= 0 && res.Offset > in.Offset {
 			out.line("[lanesh] stdout bytes %d-%d were dropped from the job's buffer and cannot be read.", in.Offset, res.Offset)
 		}
-		if in.StderrOffset >= 0 && res.StderrOffset > in.StderrOffset {
-			out.line("[lanesh] stderr bytes %d-%d were dropped from the job's buffer and cannot be read.", in.StderrOffset, res.StderrOffset)
+		if effErrOff >= 0 && res.StderrOffset > effErrOff {
+			out.line("[lanesh] stderr bytes %d-%d were dropped from the job's buffer and cannot be read.", effErrOff, res.StderrOffset)
 		}
 		if res.Data != "" {
 			out.line("[lanesh] begin stdout")
@@ -554,8 +558,12 @@ func (t *Tools) jobRead(ctx context.Context, c caller, in JobReadInput) (*text, 
 	}
 
 	out.line("[lanesh] job %s on %q (%s%s): %s bytes %d-%d of %d", res.JobID, m.Name, state, matched, res.Stream, res.Offset, res.NextOffset, res.Total)
-	if in.Offset >= 0 && res.Offset > in.Offset {
-		out.line("[lanesh] bytes %d-%d were dropped from the job's buffer and cannot be read.", in.Offset, res.Offset)
+	effOff := in.Offset
+	if res.Stream == "stderr" && in.Offset == 0 && in.StderrOffset != 0 {
+		effOff = in.StderrOffset
+	}
+	if effOff >= 0 && res.Offset > effOff {
+		out.line("[lanesh] bytes %d-%d were dropped from the job's buffer and cannot be read.", effOff, res.Offset)
 	}
 	if res.Data != "" {
 		out.line("[lanesh] begin %s", res.Stream)
@@ -882,6 +890,9 @@ func (t *Tools) grep(ctx context.Context, c caller, in GrepInput) (*text, error)
 	}
 	if err != nil {
 		return nil, err
+	}
+	if protocol.UsesMultiGlob(in.Glob) && !m.HasFeature(protocol.FeatureGrepGlobs) {
+		return nil, errors.New(olderDaemonMsg)
 	}
 	var (
 		header        string

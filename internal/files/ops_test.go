@@ -275,4 +275,22 @@ func TestListDirAndGrep(t *testing.T) {
 	if err != nil || len(grUTF8.Matches) != 0 {
 		t.Fatalf("non-UTF8 file should be skipped, got %+v, %v", grUTF8, err)
 	}
+	// Hostile RIPGREP_CONFIG_PATH must not affect Grep (--no-config).
+	rgCfg := filepath.Join(t.TempDir(), "ripgreprc")
+	if err := os.WriteFile(rgCfg, []byte("--invert-match\n--glob=!*.go\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("RIPGREP_CONFIG_PATH", rgCfg)
+	grNoCfg, err := Grep(context.Background(), dir, protocol.FileGrepParams{Pattern: "world", Glob: "*.go,!*kitex_gen*"})
+	if err != nil || len(grNoCfg.Matches) != 1 || grNoCfg.Matches[0].Path != "src/main.go" {
+		t.Fatalf("RIPGREP_CONFIG_PATH leaked into Grep: %+v, %v", grNoCfg, err)
+	}
+	// CRLF files match '$' regex anchors identically across rg and Go fallback.
+	if err := os.WriteFile(filepath.Join(dir, "crlf.txt"), []byte("line1\r\nendworld\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	grCRLF, err := Grep(context.Background(), dir, protocol.FileGrepParams{Pattern: `endworld$`, Regex: true, Glob: "crlf.txt"})
+	if err != nil || len(grCRLF.Matches) != 1 || grCRLF.Matches[0].Line != 2 {
+		t.Fatalf("CRLF $ regex mismatch: %+v, %v", grCRLF, err)
+	}
 }

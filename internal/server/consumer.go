@@ -282,6 +282,10 @@ func (s *Server) cSkillGrep(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "skill and pattern are required")
 		return
 	}
+	if protocol.UsesMultiGlob(p.Glob) && !slices.Contains(m.Features, protocol.FeatureGrepGlobs) {
+		writeError(w, http.StatusNotImplemented, "this machine runs an older Lanesh that does not support this yet; it updates itself automatically, so try again in a minute")
+		return
+	}
 	var res protocol.SkillGrepResult
 	if err := s.call(r.Context(), c.laneID, m.ID, protocol.MethodSkillGrep, p, &res); err != nil {
 		writeCallError(w, err)
@@ -501,6 +505,10 @@ func (s *Server) cFileGrep(w http.ResponseWriter, r *http.Request) {
 	}
 	var p protocol.FileGrepParams
 	if !decodeConsumer(w, r, &p) {
+		return
+	}
+	if protocol.UsesMultiGlob(p.Glob) && !slices.Contains(m.Features, protocol.FeatureGrepGlobs) {
+		writeError(w, http.StatusNotImplemented, "this machine runs an older Lanesh that does not support this yet; it updates itself automatically, so try again in a minute")
 		return
 	}
 	var res protocol.FileGrepResult

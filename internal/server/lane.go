@@ -110,18 +110,17 @@ func (s *Server) methodTimeout(method string, params any) time.Duration {
 			}
 			wait := runner.DefaultWait
 			if p.TimeoutMS > 0 {
-				wait = min(time.Duration(p.TimeoutMS)*time.Millisecond, runner.MaxWait)
+				wait = runner.ClampMillis(p.TimeoutMS, runner.MaxWait)
 			}
 			return wait + margin
 		}
 		return 45 * time.Second
 	case protocol.MethodJobRead:
 		if p, ok := params.(protocol.JobReadParams); ok {
-			wait := time.Duration(p.WaitMS) * time.Millisecond
+			wait := runner.ClampMillis(p.WaitMS, runner.MaxReadWait)
 			if wait <= 0 && (p.WaitUntil != "" || p.Match != "") {
 				wait = runner.DefaultWait
 			}
-			wait = min(max(wait, 0), runner.MaxReadWait)
 			return max(wait+margin, 20*time.Second)
 		}
 		return 45 * time.Second

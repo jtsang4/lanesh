@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"math"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -252,6 +253,26 @@ func TestJobReadNegativeOffsetTail(t *testing.T) {
 	if !strings.Contains(rAll.Data, "0123456789") || !strings.Contains(rAll.StderrData, "err-tail") || strings.Contains(rAll.StderrData, "err-head") {
 		t.Fatalf("tail both = %+v", rAll)
 	}
+	// stream="both" with negative offset and omitted stderr_offset tails BOTH streams.
+	rBothDefault, err := m.Read(context.Background(), protocol.JobReadParams{
+		JobID: st.JobID, Stream: "both", Offset: -9,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(rBothDefault.Data, "尾部\n") || !strings.Contains(rBothDefault.StderrData, "err-tail") || strings.Contains(rBothDefault.StderrData, "err-head") {
+		t.Fatalf("tail both default stderr_offset = %+v", rBothDefault)
+	}
+	// stream="stderr" honors stderr_offset when offset is omitted.
+	rStderrOff, err := m.Read(context.Background(), protocol.JobReadParams{
+		JobID: st.JobID, Stream: "stderr", StderrOffset: -9,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(rStderrOff.Data, "err-tail") || strings.Contains(rStderrOff.Data, "err-head") {
+		t.Fatalf("stream=stderr with stderr_offset = %+v", rStderrOff)
+	}
 }
 
 func TestRingWrapsAcrossWrites(t *testing.T) {
@@ -417,5 +438,20 @@ func TestResolveStreamOffsetWrappedMidRune(t *testing.T) {
 	}
 	if !utf8.Valid(data) || !strings.HasPrefix(string(data), "汉") {
 		t.Fatalf("wrapped tail not on valid UTF-8 boundary: %q (%x)", data, data)
+	}
+	// Bounds and ReadAt(off, 0) return metadata without copying buffered bytes.
+	total, dropped2 := r.Bounds()
+	if total != 15 || dropped2 != 5 {
+		t.Fatalf("Bounds = (%d, %d), want (15, 5)", total, dropped2)
+	}
+	if zeroData, start, t2, d2 := r.ReadAt(0, 0); zeroData != nil || start != 5 || t2 != 15 || d2 != 5 {
+		t.Fatalf("ReadAt(0, 0) = (%v, %d, %d, %d)", zeroData, start, t2, d2)
+	}
+	// ClampMillis must not overflow int64 on extreme values.
+	if got := ClampMillis(math.MaxInt, MaxWait); got != MaxWait {
+		t.Fatalf("ClampMillis(MaxInt, MaxWait) = %v, want %v", got, MaxWait)
+	}
+	if got := ClampMillis(-100, MaxWait); got != 0 {
+		t.Fatalf("ClampMillis(-100, MaxWait) = %v, want 0", got)
 	}
 }

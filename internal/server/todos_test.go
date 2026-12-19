@@ -233,7 +233,16 @@ func TestTodoSectionsEditsAndAtomicCreate(t *testing.T) {
 		t.Fatalf("get_todo(section=body, limit=-1) bypassed inline budget: %d bytes", len(negLimitBody))
 	}
 	notesEarly := mustCall(t, s, "get_todo", map[string]any{"id": "1", "section": "notes", "offset": 0, "limit": 1})
-	mustContain(t, "todo earliest note reachable", notesEarly, "Notes (1-1 of 2):", "汉汉汉", `section="notes", offset=1`)
+	mustContain(t, "todo earliest note reachable", notesEarly, "Notes (1-1 of 2):", "汉汉汉", "1 more note;", `section="notes", offset=1`)
 	notesLatest := mustCall(t, s, "get_todo", map[string]any{"id": "1", "section": "notes", "offset": -1})
-	mustContain(t, "todo tail note", notesLatest, "Notes (2-2 of 2):", "Second progress note", `offset=0`)
+	mustContain(t, "todo tail note", notesLatest, "Notes (2-2 of 2):", "Second progress note", "1 earlier note before index 1", `offset=0`)
+
+	// Admin API accepts full-size JSON-escaped 40 KiB body + 12 KiB note (> old 64 KiB cap).
+	escapedBody := strings.Repeat("a\n", store.MaxTodoBody/2)
+	escapedNote := strings.Repeat("b\"", store.MaxTodoNote/2)
+	h.api(http.MethodPost, "/api/v1/lanes/"+h.laneID+"/todos", map[string]any{
+		"title": "Max-sized escaped todo via Admin API",
+		"body":  escapedBody,
+		"note":  escapedNote,
+	}, nil, http.StatusCreated)
 }

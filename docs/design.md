@@ -64,7 +64,7 @@ v1 不包含（见 §16 路线图）：
 | **Join key** | Lane 级凭证，用于让新机器加入 Lane |
 | **Machine credential** | 机器加入成功后由 Server 签发的专属凭证，守护进程之后用它连接 |
 | **Access key** | Lane 级凭证，Agent 用它调用该 Lane 的 MCP 端点 |
-| **Briefing** | `describe_machine` 返回的简报令牌，其他操作该机器的工具都需要它 |
+| **Briefing** | `describe_machine` 返回的简报令牌，用于 `exec` 与 skill 工具（`read_skill`、带 `skill` 的 `grep`） |
 | **Project** | Lane 内的项目记录：包含工作所在的机器与路径（Locations），以及面向 Agent 的 Markdown 说明（Context）和修订历史 |
 | **Todo** | Lane 内按序号递增（`#1`、`#2`…）的待推进工作项，可归属项目或放在 Lane 收件箱，含 Markdown 方案正文、标题/正文修订历史与追加式进展记录 |
 
@@ -348,7 +348,7 @@ Web UI 会为常见客户端生成可以直接复制的配置。
 
 `instructions` 按 Lane 动态生成（`internal/mcp/briefing.go` 中的 `Instructions`），每次建立 MCP 连接时根据 Lane 的当前状态生成：
 
-- **前 512 字符**是使用流程：`describe_machine` 查看 skill 并拿到简报令牌、调用时带上令牌、调用返回简报时说明什么都没执行并用新令牌重试、在 skill 所在的机器上执行脚本、用 `transfer` 传文件、每个结果都以结束标记收尾（见 §8.3）。OpenAI 建议把关键信息放在 instructions 的前 512 字符。
+- **前 512 字符**是使用流程：`describe_machine` 查看环境、skill 并拿到简报令牌（用于 `exec` 和 skill 工具；省略 `briefing` 可一步返回简报）、纯文件工具（`read_file`、`edit_file`、`list_dir`、路径 `grep`、`transfer`）只需 `machine`、在 skill 所在的机器上执行脚本、每个结果都以结束标记收尾（见 §8.3）。OpenAI 建议把关键信息放在 instructions 的前 512 字符。
 - **其后**是连接时 Lane 内容的概览：机器清单（名称、系统/架构、默认 shell、skill 数量、是否禁止执行、是否离线），以及一行项目名称（最多 300 字符）。instructions 只介绍有哪些东西，细节由 Agent 调用工具获取，不往里塞更多内容。
 - **总长度不超过 2,000 字符**。Claude Code 只保留每个服务 instructions 的前 2,048 字符；机器太多时，清单末尾改为"还有 N 台，请调用 `list_machines`"。
 - 不包含 skill 列表和简报令牌。Agent 必须真正看过某台机器的简报，才能操作它。
@@ -379,7 +379,7 @@ Web UI 会为常见客户端生成可以直接复制的配置。
 
 **`describe_machine(machine)`**
 
-返回简报令牌（形如 `build-box:k3f9q2ab`，其他操作这台机器的工具都需要它，见 §8.4）和机器简报：
+返回简报令牌（形如 `build-box:k3f9q2ab`，供 `exec` 与 skill 工具使用，见 §8.4）和机器简报：
 
 - 环境：系统、架构、用户、home、默认 shell 和其他可用 shell，以及生效的策略。
 - skill 列表：skill 所在目录，以及每个 skill 的名称和描述。这是 Agent 选择 skill 的主要途径：看完列表再用 `read_skill` 读相关的 skill，比关键词匹配更准确。

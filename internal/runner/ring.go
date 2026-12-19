@@ -66,18 +66,27 @@ func (r *ring) copyOut(i, j int) []byte {
 	return out
 }
 
+// Bounds returns the total bytes ever written and the number dropped, without
+// allocating or copying buffered data.
+func (r *ring) Bounds() (total, dropped int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.total, r.dropped
+}
+
 // ReadAt returns up to limit bytes starting at absolute offset off. If off
-// points at dropped data, reading starts at the oldest retained byte.
+// points at dropped data, reading starts at the oldest retained byte. A
+// non-positive limit returns no data.
 func (r *ring) ReadAt(off int64, limit int) (data []byte, start, total, dropped int64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	off = max(off, r.dropped)
 	off = min(off, r.total)
-	i := int(off - r.dropped)
-	j := r.size()
-	if limit > 0 && i+limit < j {
-		j = i + limit
+	if limit <= 0 {
+		return nil, off, r.total, r.dropped
 	}
+	i := int(off - r.dropped)
+	j := min(r.size(), i+limit)
 	return r.copyOut(i, j), off, r.total, r.dropped
 }
 

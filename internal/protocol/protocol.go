@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 )
 
 // Protocol versions supported by this build.
@@ -36,11 +37,21 @@ const (
 	// FeatureJobReadTail: the daemon supports negative offset/stderr_offset on
 	// job.read to read the last N bytes of a stream.
 	FeatureJobReadTail = "job.read.tail"
+	// FeatureGrepGlobs: the daemon supports comma-separated and '!' exclusion
+	// globs in file.grep and skill.grep.
+	FeatureGrepGlobs = "grep.globs"
 )
 
 // Features returns the features daemons of this build announce.
 func Features() []string {
-	return []string{FeatureTransferParts, FeatureTransferGzip, FeatureFileLines, FeatureJobReadWait, FeatureJobReadTail}
+	return []string{FeatureTransferParts, FeatureTransferGzip, FeatureFileLines, FeatureJobReadWait, FeatureJobReadTail, FeatureGrepGlobs}
+}
+
+// UsesMultiGlob reports whether glob relies on comma-separated patterns or
+// leading '!' exclusions (requiring FeatureGrepGlobs on the daemon).
+func UsesMultiGlob(glob string) bool {
+	g := strings.TrimSpace(glob)
+	return strings.Contains(g, ",") || strings.HasPrefix(g, "!")
 }
 
 // HTTPErrorMessage returns the message of a Lanesh HTTP error response,

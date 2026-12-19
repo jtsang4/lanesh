@@ -142,7 +142,7 @@ func UnifiedDiff(before, after string, ctx, maxBytes int) string {
 		ops = append(ops, diffOp{' ', a[i]})
 	}
 	midA, midB := a[prefix:aEnd], b[prefix:bEnd]
-	if len(midA)*len(midB) <= maxLCSProduct {
+	if int64(len(midA))*int64(len(midB)) <= maxLCSProduct {
 		ops = append(ops, lcsDiff(midA, midB)...)
 	} else {
 		for _, l := range midA {

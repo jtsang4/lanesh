@@ -190,9 +190,8 @@ func (m *Manager) Start(ctx context.Context, p protocol.ExecParams, dir string) 
 	}
 	wait := DefaultWait
 	if p.TimeoutMS > 0 {
-		wait = time.Duration(p.TimeoutMS) * time.Millisecond
+		wait = ClampMillis(p.TimeoutMS, MaxWait)
 	}
-	wait = min(wait, MaxWait)
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
@@ -201,6 +200,18 @@ func (m *Manager) Start(ctx context.Context, p protocol.ExecParams, dir string) 
 	case <-ctx.Done():
 	}
 	return m.status(j, maxOut), nil
+}
+
+// ClampMillis converts a millisecond count into a Duration clamped to
+// [0, limit] without risking int64 multiplication overflow on extreme values.
+func ClampMillis(ms int, limit time.Duration) time.Duration {
+	if ms <= 0 || limit <= 0 {
+		return 0
+	}
+	if int64(ms) >= int64(limit/time.Millisecond) {
+		return limit
+	}
+	return time.Duration(ms) * time.Millisecond
 }
 
 func (j *job) closeStdin() {
@@ -257,7 +268,7 @@ func inline(r *ring, jobID, stream string, maxOut int) (text string, total int64
 	// applied monotonically regardless of whether len(data) <= maxOut.
 	if maxTokens := max(maxOut*3/10, 100); len(data) > 0 {
 		if tok := estimateTokensBytes(data); tok > maxTokens {
-			tokLimit := max(len(data)*maxTokens/tok, 64)
+			tokLimit := max(int(int64(len(data))*int64(maxTokens)/int64(tok)), 64)
 			limit = min(limit, tokLimit)
 		}
 	}
@@ -414,8 +425,17 @@ func (m *Manager) Read(ctx context.Context, p protocol.JobReadParams) (protocol.
 
 	rawOutOff := p.Offset
 	rawErrOff := p.StderrOffset
-	if stream == "stderr" {
-		rawErrOff = p.Offset
+	switch stream {
+	case "stderr":
+		if p.Offset == 0 && p.StderrOffset != 0 {
+			rawErrOff = p.StderrOffset
+		} else {
+			rawErrOff = p.Offset
+		}
+	case "both":
+		if p.Offset < 0 && p.StderrOffset == 0 {
+			rawErrOff = p.Offset
+		}
 	}
 	// For match, watch from the requested tail so existing tail lines match
 	// immediately and are not lost if more output arrives before we read.
@@ -426,7 +446,7 @@ func (m *Manager) Read(ctx context.Context, p protocol.JobReadParams) (protocol.
 		if matchRe != nil {
 			watchOutOff = resolveStreamOffset(j.stdout, rawOutOff)
 		} else {
-			_, _, watchOutOff, _ = j.stdout.ReadAt(0, 0)
+			watchOutOff, _ = j.stdout.Bounds()
 		}
 	}
 	watchErrOff := rawErrOff
@@ -434,19 +454,18 @@ func (m *Manager) Read(ctx context.Context, p protocol.JobReadParams) (protocol.
 		if matchRe != nil {
 			watchErrOff = resolveStreamOffset(j.stderr, rawErrOff)
 		} else {
-			_, _, watchErrOff, _ = j.stderr.ReadAt(0, 0)
+			watchErrOff, _ = j.stderr.Bounds()
 		}
 	}
 
-	wait := time.Duration(p.WaitMS) * time.Millisecond
+	wait := ClampMillis(p.WaitMS, MaxReadWait)
 	if wait <= 0 && (p.WaitUntil != "" || p.Match != "") {
 		wait = DefaultWait
 	}
-	wait = min(wait, MaxReadWait)
 
 	idleWait := DefaultIdleWait
 	if p.IdleMS > 0 {
-		idleWait = min(time.Duration(p.IdleMS)*time.Millisecond, MaxIdleWait)
+		idleWait = ClampMillis(p.IdleMS, MaxIdleWait)
 	}
 
 	matched := false
@@ -468,8 +487,8 @@ func (m *Manager) Read(ctx context.Context, p protocol.JobReadParams) (protocol.
 
 	status, code, _ := j.state()
 	if stream == "both" {
-		_, _, outTotal, outDropped := j.stdout.ReadAt(outOff, 0)
-		_, _, errTotal, errDropped := j.stderr.ReadAt(errOff, 0)
+		outTotal, outDropped := j.stdout.Bounds()
+		errTotal, errDropped := j.stderr.Bounds()
 		outAvail := int(max(int64(0), outTotal-max(outOff, outDropped)))
 		errAvail := int(max(int64(0), errTotal-max(errOff, errDropped)))
 		outLim, errLim := splitStreamBudget(outAvail, errAvail, limit)
@@ -509,7 +528,7 @@ func resolveStreamOffset(r *ring, off int64) int64 {
 	if off >= 0 {
 		return off
 	}
-	_, _, total, dropped := r.ReadAt(0, 0)
+	total, dropped := r.Bounds()
 	start := max(dropped, total+off)
 	if start > 0 && start < total {
 		peek, pstart, _, _ := r.ReadAt(start, 4)
@@ -524,7 +543,8 @@ func resolveStreamOffset(r *ring, off int64) int64 {
 
 func readLimited(r *ring, off int64, limit int) (data []byte, start, total, dropped int64) {
 	if limit <= 0 {
-		_, start, total, dropped = r.ReadAt(off, 0)
+		total, dropped = r.Bounds()
+		start = min(max(off, dropped), total)
 		return nil, start, total, dropped
 	}
 	data, start, total, dropped = r.ReadAt(off, limit)
@@ -554,10 +574,10 @@ func (j *job) waitForRead(ctx context.Context, stream string, outOff, errOff int
 
 	totals := func() (outTotal, errTotal int64) {
 		if watchOut {
-			_, _, outTotal, _ = j.stdout.ReadAt(outOff, 0)
+			outTotal, _ = j.stdout.Bounds()
 		}
 		if watchErr {
-			_, _, errTotal, _ = j.stderr.ReadAt(errOff, 0)
+			errTotal, _ = j.stderr.Bounds()
 		}
 		return outTotal, errTotal
 	}

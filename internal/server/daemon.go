@@ -195,7 +195,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		s.inspect.dropMachine(m.LaneID, m.Machine.ID)
 		c.Close(websocket.StatusNormalClosure, "")
 		_ = s.store.TouchMembership(context.WithoutCancel(ctx), m.LaneID, m.Machine.ID)
-		slog.Info("machine disconnected", "lane", m.LaneID, "machine", m.DisplayName)
+		slog.Info("machine disconnected", "lane", m.LaneID, "machine", c.Name())
 	}()
 
 	go c.pingLoop(ctx)
