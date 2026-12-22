@@ -428,8 +428,6 @@ export const en = {
 	'todos.copyAdvance': 'Copy advance prompt',
 	'todos.copyRefine': 'Copy refine & plan prompt',
 	'todos.promptCopied': 'Agent prompt copied',
-	'todos.loadMore': 'Load more',
-	'todos.loadingMore': 'Loading…',
 
 	'todo.back': 'Todos',
 	'todo.notFoundTitle': 'Todo not found',

@@ -9,6 +9,7 @@
 	import EmptyState from '#lib/components/EmptyState.svelte';
 	import ErrorState from '#lib/components/ErrorState.svelte';
 	import Icon, { type IconName } from '#lib/components/Icon.svelte';
+	import Pager from '#lib/components/Pager.svelte';
 	import RelTime from '#lib/components/RelTime.svelte';
 	import Rich from '#lib/components/Rich.svelte';
 	import Segmented from '#lib/components/Segmented.svelte';
@@ -21,6 +22,7 @@
 		applyTodoFilters,
 		clearTodoFiltersUrl,
 		hasActiveTodoFilters,
+		lastTodoPage,
 		parseTodoFilters,
 		parseTodoPriority,
 		parseTodoSort,
@@ -42,7 +44,7 @@
 		projectName?: string;
 	} = $props();
 
-	const PAGE_SIZE = 50;
+	const PAGE_SIZE = 20;
 
 	const scopedToProject = $derived(Boolean(projectId));
 	const filters = $derived(parseTodoFilters(page.url.searchParams, { scopedToProject }));
@@ -54,10 +56,9 @@
 	let items = $state.raw<Todo[] | null>(null);
 	let total = $state(0);
 	let error = $state.raw<unknown>(null);
-	let loadingMore = $state(false);
+	let busy = $state(false);
 	let busyIds = $state.raw<Record<string, boolean>>({});
 
-	// Quick-add form state
 	let newTitle = $state('');
 	let newProject = $derived(
 		!projectId && filters.project && filters.project !== 'none' ? filters.project : ''
@@ -80,7 +81,6 @@
 		{ id: 'all', label: t('todos.filter.all') }
 	]);
 
-	// Group active todos by status when sorted by default priority order.
 	const groups = $derived.by(() => {
 		const list = items ?? [];
 		if (filters.status !== 'active' || filters.sort !== 'default') {
@@ -100,7 +100,7 @@
 	let loadedFilterKey = '';
 
 	const filterKey = $derived(
-		`${laneId}|${effectiveProject}|${filters.status}|${filters.priority}|${filters.sort}|${filters.q}`
+		`${laneId}|${effectiveProject}|${filters.status}|${filters.priority}|${filters.sort}|${filters.q}|${filters.page}`
 	);
 
 	function syncSearchDraftFromUrl(scope: string, urlQ: string) {
@@ -150,13 +150,10 @@
 		}, 180);
 	}
 
-	async function load(mode: 'reset' | 'refresh' | 'more' = 'reset') {
+	async function load(mode: 'reset' | 'refresh' = 'reset') {
 		const seq = ++reqSeq;
-		const isMore = mode === 'more';
-		const offset = isMore ? (items?.length ?? 0) : 0;
-		const limit =
-			mode === 'refresh' ? Math.min(Math.max(items?.length ?? 0, PAGE_SIZE), 200) : PAGE_SIZE;
-		if (isMore) loadingMore = true;
+		const currentPage = filters.page;
+		if (mode === 'reset' && items !== null) busy = true;
 		try {
 			const res = await api.todos(laneId, {
 				project: effectiveProject || undefined,
@@ -164,21 +161,27 @@
 				priority: filters.priority || undefined,
 				q: filters.q || undefined,
 				sort: filters.sort === 'default' ? undefined : filters.sort,
-				limit,
-				offset
+				limit: PAGE_SIZE,
+				offset: (currentPage - 1) * PAGE_SIZE
 			});
 			if (seq !== reqSeq) return;
-			items = isMore ? [...(items ?? []), ...res.items] : res.items;
+			if (res.items.length === 0 && currentPage > 1) {
+				const target = lastTodoPage(res.total, PAGE_SIZE);
+				if (target !== currentPage) {
+					setFilters({ page: target });
+					return;
+				}
+			}
+			items = res.items;
 			total = res.total;
 			error = null;
 		} catch (err) {
 			if (seq === reqSeq) error = err;
 		} finally {
-			if (seq === reqSeq) loadingMore = false;
+			if (seq === reqSeq) busy = false;
 		}
 	}
 
-	// Reload whenever filters, lane, project scope, or external mutations change.
 	$effect(() => {
 		const key = filterKey;
 		void lane.todosVersion;
@@ -189,7 +192,6 @@
 		});
 	});
 
-	// Poll every 30s to surface updates made by agents without collapsing loaded pages.
 	$effect(() => {
 		void laneId;
 		void effectiveProject;
@@ -434,130 +436,134 @@
 			/>
 		{/if}
 	{:else}
-		<div class="groups">
-			{#each groups as group (group.key)}
-				<section class="group">
-					{#if group.label}
-						<h3 class={['group-head', `st-${group.key}`]}>
-							<Icon name={statusIcon(group.key as TodoStatus)} size={13} />
-							<span>{group.label}</span>
-							<span class="gcount tnum">{group.items.length}</span>
-						</h3>
-					{/if}
-					<ul class="card list">
-						{#each group.items as td (td.id)}
-							{@const href = resolve('/(app)/lanes/[lane]/todos/[todo]', {
-								lane: laneId,
-								todo: String(td.number)
-							})}
-							<li class={['row', `st-${td.status}`]}>
-								<button
-									type="button"
-									class={['st-btn', `st-${td.status}`]}
-									aria-label={t(`todos.status.${td.status}` as MessageKey)}
-									title={td.status === 'done' || td.status === 'canceled'
-										? t('todos.status.open')
-										: t('todos.status.done')}
-									disabled={busyIds[td.id]}
-									onclick={() => quickToggle(td)}
-								>
-									<Icon name={statusIcon(td.status)} size={15} />
-								</button>
-								<span class="num mono tnum">#{td.number}</span>
-								<div class="main">
-									<div class="title-line">
-										<a {href} class="title stretch">{td.title}</a>
-										{#if td.priority === 'high'}
-											<Badge tone="amber">{t('todos.priority.high')}</Badge>
-										{:else if td.priority === 'low'}
-											<Badge tone="neutral">{t('todos.priority.low')}</Badge>
-										{/if}
-										{#if td.checklist_total > 0}
-											<span
-												class={[
-													'check-pill mono tnum',
-													td.checklist_done === td.checklist_total && 'done'
-												]}
-											>
-												{td.checklist_done}/{td.checklist_total}
-											</span>
-										{/if}
-										{#each td.tags as tag (tag)}
-											<span class="tag-pill">#{tag}</span>
-										{/each}
-									</div>
-									<div class="sub">
-										{#if !projectId && td.project_name}
-											<span class="proj-chip">
-												<Icon name="folder" size={11} />
-												{td.project_name}
-											</span>
-										{:else if !projectId}
-											<span class="proj-chip inbox">{t('todos.filter.inbox')}</span>
-										{/if}
-										{#if showRowStatusBadge(filters.status, filters.sort)}
-											<Badge
-												tone={td.status === 'done'
-													? 'green'
-													: td.status === 'blocked'
-														? 'red'
-														: td.status === 'in_progress'
-															? 'accent'
-															: 'neutral'}
-											>
-												{t(`todos.status.${td.status}` as MessageKey)}
-											</Badge>
-										{/if}
-										{#if td.status === 'in_progress' && td.claimed_by_name}
-											<span class="claimed"
-												>{t('todos.claimedBy', { who: td.claimed_by_name })}</span
-											>
-										{/if}
-										{#if td.note_count > 0}
-											<span class="notes-ind tnum">
-												<Icon name="message" size={11} />
-												{td.note_count}
-											</span>
-										{/if}
-									</div>
-								</div>
-								<div class="tail">
-									<span class="updated">
-										<RelTime
-											time={td.updated_at}
-											prefix={(r: string) =>
-												t('todos.updatedBy', { time: r, who: td.updated_by_name })}
-										/>
-									</span>
+		<div class="results">
+			<div class={['groups', busy && 'busy']}>
+				{#each groups as group (group.key)}
+					<section class="group">
+						{#if group.label}
+							<h3 class={['group-head', `st-${group.key}`]}>
+								<Icon name={statusIcon(group.key as TodoStatus)} size={13} />
+								<span>{group.label}</span>
+								<span class="gcount tnum">{group.items.length}</span>
+							</h3>
+						{/if}
+						<ul class="card list">
+							{#each group.items as td (td.id)}
+								{@const href = resolve('/(app)/lanes/[lane]/todos/[todo]', {
+									lane: laneId,
+									todo: String(td.number)
+								})}
+								<li class={['row', `st-${td.status}`]}>
 									<button
 										type="button"
-										class="btn btn-sm btn-ghost btn-icon prompt-btn"
-										aria-label={t('todos.copyPrompt')}
-										title={t('todos.copyPrompt')}
-										onclick={() => copyTodoPrompt(td)}
+										class={['st-btn', `st-${td.status}`]}
+										aria-label={t(`todos.status.${td.status}` as MessageKey)}
+										title={td.status === 'done' || td.status === 'canceled'
+											? t('todos.status.open')
+											: t('todos.status.done')}
+										disabled={busyIds[td.id]}
+										onclick={() => quickToggle(td)}
 									>
-										<Icon name="sparkle" size={14} />
+										<Icon name={statusIcon(td.status)} size={15} />
 									</button>
-								</div>
-							</li>
-						{/each}
-					</ul>
-				</section>
-			{/each}
-		</div>
+									<span class="num mono tnum">#{td.number}</span>
+									<div class="main">
+										<div class="title-line">
+											<a {href} class="title stretch">{td.title}</a>
+											{#if td.priority === 'high'}
+												<Badge tone="amber">{t('todos.priority.high')}</Badge>
+											{:else if td.priority === 'low'}
+												<Badge tone="neutral">{t('todos.priority.low')}</Badge>
+											{/if}
+											{#if td.checklist_total > 0}
+												<span
+													class={[
+														'check-pill mono tnum',
+														td.checklist_done === td.checklist_total && 'done'
+													]}
+												>
+													{td.checklist_done}/{td.checklist_total}
+												</span>
+											{/if}
+											{#each td.tags as tag (tag)}
+												<span class="tag-pill">#{tag}</span>
+											{/each}
+										</div>
+										<div class="sub">
+											{#if !projectId && td.project_name}
+												<span class="proj-chip">
+													<Icon name="folder" size={11} />
+													{td.project_name}
+												</span>
+											{:else if !projectId}
+												<span class="proj-chip inbox">{t('todos.filter.inbox')}</span>
+											{/if}
+											{#if showRowStatusBadge(filters.status, filters.sort)}
+												<Badge
+													tone={td.status === 'done'
+														? 'green'
+														: td.status === 'blocked'
+															? 'red'
+															: td.status === 'in_progress'
+																? 'accent'
+																: 'neutral'}
+												>
+													{t(`todos.status.${td.status}` as MessageKey)}
+												</Badge>
+											{/if}
+											{#if td.status === 'in_progress' && td.claimed_by_name}
+												<span class="claimed"
+													>{t('todos.claimedBy', { who: td.claimed_by_name })}</span
+												>
+											{/if}
+											{#if td.note_count > 0}
+												<span class="notes-ind tnum">
+													<Icon name="message" size={11} />
+													{td.note_count}
+												</span>
+											{/if}
+										</div>
+									</div>
+									<div class="tail">
+										<span class="updated">
+											<RelTime
+												time={td.updated_at}
+												prefix={(r: string) =>
+													t('todos.updatedBy', { time: r, who: td.updated_by_name })}
+											/>
+										</span>
+										<button
+											type="button"
+											class="btn btn-sm btn-ghost btn-icon prompt-btn"
+											aria-label={t('todos.copyPrompt')}
+											title={t('todos.copyPrompt')}
+											onclick={() => copyTodoPrompt(td)}
+										>
+											<Icon name="sparkle" size={14} />
+										</button>
+									</div>
+								</li>
+							{/each}
+						</ul>
+					</section>
+				{/each}
+			</div>
 
-		<div class="foot">
-			{#if items.length < total}
-				<button
-					type="button"
-					class="btn btn-sm"
-					disabled={loadingMore}
-					onclick={() => load('more')}
-				>
-					{loadingMore ? t('todos.loadingMore') : t('todos.loadMore')}
-				</button>
+			{#if total > PAGE_SIZE}
+				<Pager
+					{total}
+					limit={PAGE_SIZE}
+					bind:offset={
+						() => (filters.page - 1) * PAGE_SIZE,
+						(next) => setFilters({ page: Math.floor(next / PAGE_SIZE) + 1 })
+					}
+					{busy}
+				/>
+			{:else}
+				<div class="foot">
+					<span class="count faint tnum">{tn('todos.summary', total)}</span>
+				</div>
 			{/if}
-			<span class="count faint tnum">{tn('todos.summary', total)}</span>
 		</div>
 	{/if}
 </div>
@@ -661,9 +667,16 @@
 	.skel-row + .skel-row {
 		border-top: 1px solid var(--border);
 	}
+	.results {
+		min-width: 0;
+	}
 	.groups {
 		display: grid;
 		gap: 20px;
+	}
+	.groups.busy {
+		opacity: 0.65;
+		transition: opacity var(--dur-1) var(--ease);
 	}
 	.group {
 		display: grid;
@@ -860,11 +873,10 @@
 		display: flex;
 		align-items: center;
 		justify-content: flex-end;
-		gap: 12px;
+		margin-top: 10px;
 	}
 	.count {
 		font-size: var(--text-xs);
-		margin-left: auto;
 	}
 	@media (max-width: 860px) {
 		.quick-add {

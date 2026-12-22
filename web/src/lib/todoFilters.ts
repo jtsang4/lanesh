@@ -20,6 +20,7 @@ export interface TodoBoardFilters {
 	priority: TodoPriorityFilter;
 	sort: TodoSortMode;
 	q: string;
+	page: number;
 }
 
 export interface TodoFilterOptions {
@@ -29,7 +30,9 @@ export interface TodoFilterOptions {
 export type TodoSearchParams = Pick<URLSearchParams, 'get'>;
 export type TodoFilterUrl = Pick<URL, 'href'> & { readonly searchParams: TodoSearchParams };
 
-const TODO_FILTER_KEYS = ['status', 'project', 'priority', 'sort', 'q'] as const;
+const TODO_FILTER_KEYS = ['status', 'project', 'priority', 'sort', 'q', 'page'] as const;
+const POSITIVE_INT_RE = /^[1-9]\d*$/;
+export const MAX_TODO_PAGE = 100_000_000;
 
 function parseAllowed<const T extends readonly string[]>(
 	allowed: T,
@@ -55,6 +58,23 @@ export function parseTodoSort(raw: string | null | undefined): TodoSortMode {
 	return parseAllowed(TODO_SORT_MODES, raw, 'default');
 }
 
+export function parseTodoPage(raw: string | number | null | undefined): number {
+	if (typeof raw === 'number') {
+		return Number.isSafeInteger(raw) && raw >= 1 && raw <= MAX_TODO_PAGE ? raw : 1;
+	}
+	if (typeof raw === 'string') {
+		const trimmed = raw.trim();
+		if (!POSITIVE_INT_RE.test(trimmed)) return 1;
+		const n = Number(trimmed);
+		return Number.isSafeInteger(n) && n >= 1 && n <= MAX_TODO_PAGE ? n : 1;
+	}
+	return 1;
+}
+
+export function lastTodoPage(total: number, pageSize: number): number {
+	return Math.max(1, Math.ceil(Math.max(0, total) / Math.max(1, pageSize)));
+}
+
 export function parseTodoFilters(
 	params: TodoSearchParams,
 	opts?: TodoFilterOptions
@@ -64,7 +84,8 @@ export function parseTodoFilters(
 		project: opts?.scopedToProject ? '' : (params.get('project') ?? '').trim(),
 		priority: parseTodoPriority(params.get('priority')),
 		sort: parseTodoSort(params.get('sort')),
-		q: (params.get('q') ?? '').trim()
+		q: (params.get('q') ?? '').trim(),
+		page: parseTodoPage(params.get('page'))
 	};
 }
 
@@ -74,15 +95,24 @@ export function applyTodoFilters(
 	opts?: TodoFilterOptions
 ): URL {
 	const current = parseTodoFilters(url.searchParams, opts);
-	const merged: TodoBoardFilters = {
-		status: patch.status !== undefined ? parseTodoStatus(patch.status) : current.status,
-		project: opts?.scopedToProject
-			? ''
-			: (patch.project !== undefined ? patch.project : current.project).trim(),
-		priority: patch.priority !== undefined ? parseTodoPriority(patch.priority) : current.priority,
-		sort: patch.sort !== undefined ? parseTodoSort(patch.sort) : current.sort,
-		q: (patch.q !== undefined ? patch.q : current.q).trim()
-	};
+	const status = patch.status !== undefined ? parseTodoStatus(patch.status) : current.status;
+	const project = opts?.scopedToProject
+		? ''
+		: (patch.project !== undefined ? patch.project : current.project).trim();
+	const priority =
+		patch.priority !== undefined ? parseTodoPriority(patch.priority) : current.priority;
+	const sort = patch.sort !== undefined ? parseTodoSort(patch.sort) : current.sort;
+	const q = (patch.q !== undefined ? patch.q : current.q).trim();
+	const filtersChanged =
+		status !== current.status ||
+		project !== current.project ||
+		priority !== current.priority ||
+		sort !== current.sort ||
+		q !== current.q;
+	const page =
+		patch.page !== undefined ? parseTodoPage(patch.page) : filtersChanged ? 1 : current.page;
+
+	const merged: TodoBoardFilters = { status, project, priority, sort, q, page };
 
 	const next = new URL(url.href);
 	if (merged.status !== 'active') next.searchParams.set('status', merged.status);
@@ -102,6 +132,9 @@ export function applyTodoFilters(
 
 	if (merged.q !== '') next.searchParams.set('q', merged.q);
 	else next.searchParams.delete('q');
+
+	if (merged.page > 1) next.searchParams.set('page', String(merged.page));
+	else next.searchParams.delete('page');
 
 	return next;
 }

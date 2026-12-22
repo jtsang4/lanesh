@@ -417,8 +417,6 @@ export const zhCN: Record<MessageKey, string> = {
 	'todos.copyAdvance': '复制推进指令',
 	'todos.copyRefine': '复制调研细化指令',
 	'todos.promptCopied': '已复制 Agent 指令',
-	'todos.loadMore': '加载更多',
-	'todos.loadingMore': '正在加载…',
 
 	'todo.back': '待办',
 	'todo.notFoundTitle': '找不到这条待办',
