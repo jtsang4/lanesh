@@ -134,6 +134,9 @@ api POST "/lanes/$lane/todos" \
 api POST "/lanes/$lane/todos" \
   "{\"project_id\":\"$storefront_id\",\"title\":\"Migrate checkout API to Node 24 LTS\",\"status\":\"done\",\"priority\":\"normal\",\"tags\":[\"infra\"],\"body\":\"Upgraded Docker base image and verified pnpm lockfile on \`build-box\`.\",\"note\":\"Merged and deployed to staging.\"}" >/dev/null
 
+api POST "/lanes/$lane/todos" \
+  "{\"project_id\":\"$storefront_id\",\"title\":\"Support SMS one-time codes for guest checkout\",\"status\":\"canceled\",\"priority\":\"low\",\"tags\":[\"checkout\",\"auth\"],\"body\":\"Evaluate adding SMS OTP verification before guest checkout payment submission.\",\"note\":\"Superseded by passkey and Apple Pay express checkout; no SMS provider integration planned.\"}" >/dev/null
+
 sleep 2
 echo "Lanesh dev server: $URL  (admin token: $TOKEN)"
 echo "Lane: $URL/lanes/$lane"

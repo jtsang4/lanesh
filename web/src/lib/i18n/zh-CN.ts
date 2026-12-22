@@ -386,6 +386,7 @@ export const zhCN: Record<MessageKey, string> = {
 	'todos.filter.in_progress': '进行中',
 	'todos.filter.blocked': '受阻',
 	'todos.filter.done': '已完成',
+	'todos.filter.canceled': '已取消',
 	'todos.filter.all': '全部',
 	'todos.filter.statusLabel': '按状态筛选',
 	'todos.filter.allProjects': '全部项目',

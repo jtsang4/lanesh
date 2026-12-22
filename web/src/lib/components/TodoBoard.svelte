@@ -1,5 +1,8 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
+	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
+	import { page } from '$app/state';
 	import { api } from '#lib/api.ts';
 	import { copyText } from '#lib/clipboard.ts';
 	import Badge from '#lib/components/Badge.svelte';
@@ -14,6 +17,17 @@
 	import { lane } from '#lib/state/lane.svelte.ts';
 	import { poll } from '#lib/state/poll.ts';
 	import { toasts } from '#lib/state/toasts.svelte.ts';
+	import {
+		applyTodoFilters,
+		clearTodoFiltersUrl,
+		hasActiveTodoFilters,
+		parseTodoFilters,
+		parseTodoPriority,
+		parseTodoSort,
+		showRowStatusBadge,
+		type TodoBoardFilters,
+		type TodoStatusView
+	} from '#lib/todoFilters.ts';
 	import { agentPrompt } from '#lib/todos.ts';
 	import type { Todo, TodoPriority, TodoStatus } from '#lib/types.ts';
 
@@ -28,16 +42,14 @@
 		projectName?: string;
 	} = $props();
 
-	type StatusView = 'active' | 'in_progress' | 'blocked' | 'done' | 'all';
-	type SortMode = 'default' | 'updated' | 'newest';
-
 	const PAGE_SIZE = 50;
 
-	let statusView = $state<StatusView>('active');
-	let projectFilter = $state('');
-	let priorityFilter = $state('');
-	let search = $state('');
-	let sortBy = $state<SortMode>('default');
+	const scopedToProject = $derived(Boolean(projectId));
+	const filters = $derived(parseTodoFilters(page.url.searchParams, { scopedToProject }));
+	let searchDraft = $state('');
+	let searchTimer: ReturnType<typeof setTimeout> | undefined;
+	let lastScope = '';
+	let lastSubmittedQ: string | undefined;
 
 	let items = $state.raw<Todo[] | null>(null);
 	let total = $state(0);
@@ -48,7 +60,7 @@
 	// Quick-add form state
 	let newTitle = $state('');
 	let newProject = $derived(
-		!projectId && projectFilter && projectFilter !== 'none' ? projectFilter : ''
+		!projectId && filters.project && filters.project !== 'none' ? filters.project : ''
 	);
 	let newPriority = $state<TodoPriority>('normal');
 	let adding = $state(false);
@@ -56,25 +68,22 @@
 	let addInput: HTMLInputElement | undefined = $state();
 	let searchInput: HTMLInputElement | undefined = $state();
 
-	const effectiveProject = $derived(projectId || projectFilter);
-	const hasFilters = $derived(
-		Boolean(
-			(!projectId && projectFilter) || priorityFilter || search.trim() || statusView !== 'active'
-		)
-	);
+	const effectiveProject = $derived(projectId || filters.project);
+	const hasFilters = $derived(hasActiveTodoFilters(filters, { scopedToProject }));
 
-	const statusOptions = $derived<{ id: StatusView; label: string }[]>([
+	const statusOptions = $derived<{ id: TodoStatusView; label: string }[]>([
 		{ id: 'active', label: t('todos.filter.active') },
 		{ id: 'in_progress', label: t('todos.filter.in_progress') },
 		{ id: 'blocked', label: t('todos.filter.blocked') },
 		{ id: 'done', label: t('todos.filter.done') },
+		{ id: 'canceled', label: t('todos.filter.canceled') },
 		{ id: 'all', label: t('todos.filter.all') }
 	]);
 
 	// Group active todos by status when sorted by default priority order.
 	const groups = $derived.by(() => {
 		const list = items ?? [];
-		if (statusView !== 'active' || sortBy !== 'default') {
+		if (filters.status !== 'active' || filters.sort !== 'default') {
 			return list.length ? [{ key: 'flat' as const, label: '', items: list }] : [];
 		}
 		const order: TodoStatus[] = ['in_progress', 'blocked', 'open'];
@@ -89,11 +98,57 @@
 
 	let reqSeq = 0;
 	let loadedFilterKey = '';
-	let loadedSearch = '';
 
 	const filterKey = $derived(
-		`${laneId}|${effectiveProject}|${statusView}|${priorityFilter}|${sortBy}|${search.trim()}`
+		`${laneId}|${effectiveProject}|${filters.status}|${filters.priority}|${filters.sort}|${filters.q}`
 	);
+
+	function syncSearchDraftFromUrl(scope: string, urlQ: string) {
+		const scopeChanged = scope !== lastScope;
+		lastScope = scope;
+		const isSelfNavigationEcho = !scopeChanged && urlQ === lastSubmittedQ;
+		lastSubmittedQ = undefined;
+		if (isSelfNavigationEcho) return;
+		if (scopeChanged || untrack(() => searchDraft.trim()) !== urlQ) {
+			clearTimeout(searchTimer);
+			searchTimer = undefined;
+			searchDraft = urlQ;
+		}
+	}
+
+	$effect(() => {
+		syncSearchDraftFromUrl(`${laneId}|${projectId}`, filters.q);
+	});
+
+	$effect(() => () => clearTimeout(searchTimer));
+
+	function setFilters(patch: Partial<TodoBoardFilters>) {
+		clearTimeout(searchTimer);
+		searchTimer = undefined;
+		const pendingQ = searchDraft.trim();
+		const mergedPatch: Partial<TodoBoardFilters> =
+			patch.q !== undefined || pendingQ === filters.q ? patch : { ...patch, q: pendingQ };
+		const nextUrl = applyTodoFilters(page.url, mergedPatch, { scopedToProject });
+		if (nextUrl.href !== page.url.href) {
+			const nextQ = (mergedPatch.q ?? filters.q).trim();
+			if (nextQ !== filters.q) lastSubmittedQ = nextQ;
+			void goto(nextUrl, { replace: true, reset: false });
+		}
+	}
+
+	function onSearchInput() {
+		clearTimeout(searchTimer);
+		searchTimer = undefined;
+		const nextQ = searchDraft.trim();
+		if (nextQ === '') {
+			setFilters({ q: '' });
+			return;
+		}
+		searchTimer = setTimeout(() => {
+			searchTimer = undefined;
+			setFilters({ q: searchDraft.trim() });
+		}, 180);
+	}
 
 	async function load(mode: 'reset' | 'refresh' | 'more' = 'reset') {
 		const seq = ++reqSeq;
@@ -103,18 +158,18 @@
 			mode === 'refresh' ? Math.min(Math.max(items?.length ?? 0, PAGE_SIZE), 200) : PAGE_SIZE;
 		if (isMore) loadingMore = true;
 		try {
-			const page = await api.todos(laneId, {
+			const res = await api.todos(laneId, {
 				project: effectiveProject || undefined,
-				status: statusView,
-				priority: priorityFilter || undefined,
-				q: search.trim() || undefined,
-				sort: sortBy === 'default' ? undefined : sortBy,
+				status: filters.status,
+				priority: filters.priority || undefined,
+				q: filters.q || undefined,
+				sort: filters.sort === 'default' ? undefined : filters.sort,
 				limit,
 				offset
 			});
 			if (seq !== reqSeq) return;
-			items = isMore ? [...(items ?? []), ...page.items] : page.items;
-			total = page.total;
+			items = isMore ? [...(items ?? []), ...res.items] : res.items;
+			total = res.total;
 			error = null;
 		} catch (err) {
 			if (seq === reqSeq) error = err;
@@ -126,18 +181,12 @@
 	// Reload whenever filters, lane, project scope, or external mutations change.
 	$effect(() => {
 		const key = filterKey;
-		const curSearch = search.trim();
 		void lane.todosVersion;
 		const filterChanged = key !== loadedFilterKey;
-		const delay =
-			filterChanged && loadedFilterKey !== '' && curSearch !== loadedSearch && curSearch ? 180 : 0;
-		const mode: 'reset' | 'refresh' = filterChanged ? 'reset' : 'refresh';
-		const timer = setTimeout(() => {
-			loadedFilterKey = key;
-			loadedSearch = curSearch;
-			void load(mode);
-		}, delay);
-		return () => clearTimeout(timer);
+		loadedFilterKey = key;
+		untrack(() => {
+			void load(filterChanged ? 'reset' : 'refresh');
+		});
 	});
 
 	// Poll every 30s to surface updates made by agents without collapsing loaded pages.
@@ -217,11 +266,14 @@
 	}
 
 	function clearFilters() {
-		statusView = 'active';
-		projectFilter = '';
-		priorityFilter = '';
-		search = '';
-		sortBy = 'default';
+		clearTimeout(searchTimer);
+		searchTimer = undefined;
+		lastSubmittedQ = undefined;
+		searchDraft = '';
+		const nextUrl = clearTodoFiltersUrl(page.url);
+		if (nextUrl.href !== page.url.href) {
+			void goto(nextUrl, { replace: true, reset: false });
+		}
 	}
 
 	function onWindowKey(e: KeyboardEvent) {
@@ -295,26 +347,48 @@
 	<div class="filters">
 		<Segmented
 			options={statusOptions}
-			bind:value={statusView}
+			value={filters.status}
+			onchange={(v) => setFilters({ status: v })}
 			label={t('todos.filter.statusLabel')}
 		/>
 		<div class="filter-controls">
 			{#if !projectId}
-				<select class="select filter-sel" bind:value={projectFilter} aria-label={t('todo.project')}>
+				<select
+					class="select filter-sel"
+					value={filters.project}
+					onchange={(e) => setFilters({ project: e.currentTarget.value })}
+					aria-label={t('todo.project')}
+				>
 					<option value="">{t('todos.filter.allProjects')}</option>
 					<option value="none">{t('todos.filter.inbox')}</option>
 					{#each lane.projects ?? [] as p (p.id)}
 						<option value={p.id}>{p.name}</option>
 					{/each}
+					{#if filters.project && filters.project !== 'none' && !(lane.projects ?? []).some((p) => p.id === filters.project)}
+						<option value={filters.project}>
+							{items?.find((td) => td.project_id === filters.project)?.project_name ||
+								filters.project}
+						</option>
+					{/if}
 				</select>
 			{/if}
-			<select class="select filter-sel" bind:value={priorityFilter} aria-label={t('todo.priority')}>
+			<select
+				class="select filter-sel"
+				value={filters.priority}
+				onchange={(e) => setFilters({ priority: parseTodoPriority(e.currentTarget.value) })}
+				aria-label={t('todo.priority')}
+			>
 				<option value="">{t('todos.filter.allPriorities')}</option>
 				<option value="high">{t('todos.priority.high')}</option>
 				<option value="normal">{t('todos.priority.normal')}</option>
 				<option value="low">{t('todos.priority.low')}</option>
 			</select>
-			<select class="select filter-sel" bind:value={sortBy} aria-label="Sort">
+			<select
+				class="select filter-sel"
+				value={filters.sort}
+				onchange={(e) => setFilters({ sort: parseTodoSort(e.currentTarget.value) })}
+				aria-label="Sort"
+			>
 				<option value="default">{t('todos.sort.default')}</option>
 				<option value="updated">{t('todos.sort.updated')}</option>
 				<option value="newest">{t('todos.sort.newest')}</option>
@@ -325,7 +399,8 @@
 					bind:this={searchInput}
 					type="search"
 					class="input search"
-					bind:value={search}
+					bind:value={searchDraft}
+					oninput={onSearchInput}
 					placeholder={t('todos.filter.searchPlaceholder')}
 					aria-label={t('todos.filter.searchPlaceholder')}
 				/>
@@ -420,7 +495,7 @@
 										{:else if !projectId}
 											<span class="proj-chip inbox">{t('todos.filter.inbox')}</span>
 										{/if}
-										{#if group.key === 'flat'}
+										{#if showRowStatusBadge(filters.status, filters.sort)}
 											<Badge
 												tone={td.status === 'done'
 													? 'green'
@@ -550,7 +625,7 @@
 		display: flex;
 		flex-wrap: wrap;
 		align-items: center;
-		gap: 8px;
+		gap: 6px;
 	}
 	.filter-sel {
 		width: auto;
@@ -570,7 +645,7 @@
 	}
 	.search {
 		height: 28px;
-		width: 190px;
+		width: 168px;
 		padding-left: 28px;
 		font-size: var(--text-xs);
 	}

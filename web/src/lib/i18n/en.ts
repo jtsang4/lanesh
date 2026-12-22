@@ -396,6 +396,7 @@ export const en = {
 	'todos.filter.in_progress': 'In progress',
 	'todos.filter.blocked': 'Blocked',
 	'todos.filter.done': 'Done',
+	'todos.filter.canceled': 'Canceled',
 	'todos.filter.all': 'All',
 	'todos.filter.statusLabel': 'Filter by status',
 	'todos.filter.allProjects': 'All projects',
